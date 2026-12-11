@@ -2,7 +2,7 @@
 
 > **Don't Panic.** Open 50 GiB of Supabase logs locally in 180 ms. Find the Postgres deadlock in 2.55 ms. Audit with the Dreambase 17-Point Launch Checklist. Publish Markdown incident reports live to Supabase.
 
-- **Live Demo & Incident Hub:** https://supadreambase-plugin.flooflogic.workers.dev
+- **Live Demo & Incident Hub:** https://mardo.app/builder-day-plugin
 - **Repository:** https://github.com/mardo-plugins/supadreambase-plugin
 - **Hosted Supabase Project (`dont-panic-logs`):** https://yfxhnalrblinkipmigei.supabase.co
 
