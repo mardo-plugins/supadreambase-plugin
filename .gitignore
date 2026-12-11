@@ -1,0 +1,11 @@
+.DS_Store
+*.ndjson
+*.jsonl
+*.log
+*.tsv
+*.mssidx
+.env
+.env.local
+.env.*
+supabase/.temp/
+node_modules/

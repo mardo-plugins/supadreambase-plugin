@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SupaDreambase — Don't Panic 50 GiB Supabase Log Plugin for Mardo</title>
+  <meta name="description" content="SupaDreambase for Mardo: connect to Supabase automatically, open 50 GiB NDJSON logs in 180 ms, search in 2.55 ms, audit with the Dreambase 17-Point Launch Checklist, and publish Markdown incident reports live.">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-inner">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>SupaDreambase · Mardo Plugin</span>
+      </div>
+      <div class="nav-links">
+        <a href="#demo">50 GiB Video Demo</a>
+        <a href="#live-hub">Live Supabase Hub</a>
+        <a href="#checklist">Dreambase Checklist</a>
+        <a href="#benchmarks">50 GiB Benchmarks</a>
+        <span class="conn-pill" id="nav-conn-pill">Connecting…</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="eyebrow">SUPADREAMBASE · DON'T PANIC · Supabase Builder Day (Heart of Gold v0.42)</div>
+      <h1>Don't Panic.<br>Open <span class="accent">50 GiB</span> of Supabase logs in <span class="accent">180 ms</span>.</h1>
+      <p class="subtitle">
+        A Babel Fish for giant production logs. Investigate 50 GiB Supabase Log Drains and live
+        <code>supabase logs --remote</code> NDJSON streams locally in <strong>Mardo</strong> (2.55 ms sparse-index search, 0 false negatives),
+        audit against the <strong>Dreambase 17-Point Launch Checklist</strong>, and beam Markdown incident reports live to
+        Supabase Database, Auth, Storage, Edge Functions &amp; Realtime.
+      </p>
+
+      <div class="pillar-grid">
+        <div class="pillar">
+          <div class="pillar-kicker">Supabase</div>
+          <div class="pillar-desc">Database + RLS, Auth, Storage artifacts, Edge Functions &amp; Realtime feed</div>
+        </div>
+        <div class="pillar">
+          <div class="pillar-kicker">Dreambase</div>
+          <div class="pillar-desc">17-point Security, Performance &amp; Alerting Launch Checklist correlation</div>
+        </div>
+        <div class="pillar">
+          <div class="pillar-kicker">Mardo</div>
+          <div class="pillar-desc">Zero-bloat 50 GiB local log viewer + 2.55 ms sparse-index plugin</div>
+        </div>
+        <div class="pillar">
+          <div class="pillar-kicker">Markdown</div>
+          <div class="pillar-desc">Portable evidence timelines readable by engineers &amp; AI coding agents</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Scene 1: Mardo Logging Into Supabase -> Cutting Directly to Project Logs -->
+    <section id="demo" class="section">
+      <div class="section-head">
+        <div>
+          <h2>Mardo × Supabase: Auto-Login → Instant 50 GiB Project Log</h2>
+          <p class="muted">Mardo signs into your hosted Supabase project (<code>dont-panic-logs</code>), pulls live NDJSON or opens 50 GiB Log Drains, and jumps straight to the failing event.</p>
+        </div>
+        <div class="stat-badges">
+          <span class="stat-badge emerald">1. Login to Supabase</span>
+          <span class="stat-badge emerald">2. Stream / Open 50 GiB Log</span>
+          <span class="stat-badge">3. Export &amp; Publish MD</span>
+        </div>
+      </div>
+
+      <!-- Two-Act Storyboard visible immediately in screenshot & scroll video -->
+      <div class="story-grid">
+        <div class="mac-window">
+          <div class="mac-chrome">
+            <div class="mac-dots"><span></span><span></span><span></span></div>
+            <div class="mac-title">Act 1 · Mardo Sidebar — Connecting to Supabase</div>
+            <div class="mac-mode-tag">Auth + CLI Auto-Connect</div>
+          </div>
+          <div class="login-stage">
+            <div class="login-step done">
+              <span class="step-num">✓</span>
+              <div>
+                <div class="step-title">Supabase CLI &amp; Project Detected</div>
+                <div class="step-sub"><code>dont-panic-logs</code> (<code>yfxhnalrblinkipmigei.supabase.co</code>) · us-east-1</div>
+              </div>
+            </div>
+            <div class="login-step done">
+              <span class="step-num">✓</span>
+              <div>
+                <div class="step-title">Signed In via Supabase Auth</div>
+                <div class="step-sub">Session verified · macOS Keychain secret storage · RLS active on 5/5 tables</div>
+              </div>
+            </div>
+            <div class="login-step active">
+              <span class="step-num">▶</span>
+              <div>
+                <div class="step-title">Pulling Remote NDJSON &amp; Mounting 50 GiB Archive</div>
+                <div class="step-sub"><code>supabase logs --remote --service postgres --output-format stream-json</code></div>
+              </div>
+            </div>
+            <div class="login-cta-row">
+              <span class="pill info">Postgres 17.12</span>
+              <span class="pill info">Auth</span>
+              <span class="pill info">Storage</span>
+              <span class="pill info">Edge Functions</span>
+              <span class="pill info">Realtime</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="mac-window">
+          <div class="mac-chrome">
+            <div class="mac-dots"><span></span><span></span><span></span></div>
+            <div class="mac-title">Act 2 · Mardo — dont-panic-logs (50.00 GiB · Structured View)</div>
+            <div class="mac-mode-tag" id="demo-stage-label">Live Project Cut</div>
+          </div>
+
+          <!-- Real demo video auto-plays when ./demo.mp4 is present -->
+          <div id="video-wrap" class="video-wrap hidden">
+            <video id="demo-video" controls playsinline muted loop preload="metadata">
+              <source src="./demo.mp4" type="video/mp4">
+              <source src="./demo.webm" type="video/webm">
+            </video>
+          </div>
+
+          <div id="interactive-demo" class="sim-root">
+            <div class="sim-bar">
+              <input id="sim-query" class="sim-input" type="text" value="level:error" spellcheck="false" aria-label="Filter simulated 50 GiB log">
+              <div class="sim-quick">
+                <button class="chip active" data-sim="level:error">level:error</button>
+                <button class="chip" data-sim="deadlock_tx_749281_orders_lock">Deadlock @18.5G (2.55 ms)</button>
+                <button class="chip" data-sim="rls_policy_denied_org_99148203">RLS Denied @31G (0.96 ms)</button>
+                <button class="chip" data-sim="sb_near_eof_webhook_timeout_9998">504 @49.9G (0.39 ms)</button>
+              </div>
+            </div>
+
+            <div class="sim-scrubber-wrap">
+              <div class="sim-scrubber-meta">
+                <span id="sim-offset-label">Position: @18.50 GiB / 50.00 GiB (37.0%) · 99.98% pruned</span>
+                <span id="sim-latency-pill" class="emerald-text">2.55 ms · min-bloom</span>
+              </div>
+              <input id="sim-range" type="range" min="0" max="53687" value="19864" class="sim-slider" aria-label="Scrub 50 GiB log position">
+            </div>
+
+            <div id="sim-rows" class="sim-rows"></div>
+
+            <div class="sim-footer">
+              <span>Live logs from <code>dont-panic-logs</code> + 50 GiB sparse index in Mardo</span>
+              <button id="sim-scroll-anim" class="btn small primary">Replay Login → Incident Jump →</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live Interactive Supabase Hub (Auth + Edge Functions + DB + Storage + Realtime) -->
+    <section id="live-hub" class="section">
+      <div class="section-head">
+        <div>
+          <h2>Live Supabase Incident Hub</h2>
+          <p class="muted">
+            Backed by a real hosted Supabase project exercising <strong>Database (RLS)</strong>, <strong>Auth</strong>,
+            <strong>Storage</strong>, <strong>Edge Functions</strong>, and <strong>Realtime</strong>. Publish from Mardo locally and watch reports arrive live below.
+          </p>
+        </div>
+        <div class="hub-controls">
+          <button id="btn-auth-demo" class="btn">Sign In (Demo Investigator)</button>
+          <button id="btn-trigger-burst" class="btn primary">Trigger Live Incident Burst</button>
+        </div>
+      </div>
+
+      <div id="hub-banner" class="banner hidden"></div>
+
+      <div class="hub-grid">
+        <!-- Live Realtime Incident Reports Feed -->
+        <div class="card">
+          <div class="card-head">
+            <h3>Published Markdown Incident Reports <span class="live-dot" id="rt-dot">LIVE</span></h3>
+            <div class="row-gap">
+              <button id="btn-quick-publish" class="btn small">Publish Sample Report</button>
+              <button id="btn-refresh-reports" class="btn small">Refresh</button>
+            </div>
+          </div>
+          <div id="reports-list" class="list-stack">
+            <div class="empty-msg">Loading incident reports from Supabase…</div>
+          </div>
+        </div>
+
+        <!-- Live Realtime Telemetry Stream -->
+        <div class="card">
+          <div class="card-head">
+            <h3>Live Edge &amp; Postgres Telemetry</h3>
+            <span class="muted small" id="telemetry-count">0 events</span>
+          </div>
+          <div id="telemetry-list" class="list-stack">
+            <div class="empty-msg">Click "Trigger Live Incident Burst" to invoke the <code>traffic-burst</code> Edge Function.</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Markdown Report Reader Drawer -->
+      <div id="report-reader" class="card reader-card hidden">
+        <div class="card-head">
+          <div>
+            <h3 id="reader-title">Incident Report</h3>
+            <div class="muted small" id="reader-meta"></div>
+          </div>
+          <div class="row-gap">
+            <a id="reader-md-link" class="btn small primary hidden" target="_blank" rel="noopener">Download .md (Storage)</a>
+            <a id="reader-ndjson-link" class="btn small hidden" target="_blank" rel="noopener">Download .ndjson</a>
+            <button id="reader-close" class="btn small">Close</button>
+          </div>
+        </div>
+        <pre id="reader-body" class="md-pre"></pre>
+      </div>
+    </section>
+
+    <!-- Dreambase Launch Checklist Live Audit -->
+    <section id="checklist" class="section">
+      <div class="section-head">
+        <div>
+          <h2>Dreambase Launch Checklist Audit</h2>
+          <p class="muted">
+            Live Postgres catalog diagnostics (<code>get_launch_checklist_diagnostics()</code> RPC + <code>incident-triage</code> Edge Function) mapped to
+            <a href="https://dreambase.com/supabase-launch-checklist" target="_blank" rel="noopener">dreambase.com/supabase-launch-checklist</a>.
+          </p>
+        </div>
+        <button id="btn-run-triage" class="btn primary">Run Live Checklist Audit</button>
+      </div>
+      <div id="checklist-grid" class="checklist-grid"></div>
+    </section>
+
+    <!-- Real 50 GiB Scoreboard -->
+    <section id="benchmarks" class="section">
+      <div class="section-head">
+        <div>
+          <h2>Measured 50.00 GiB Performance (Apple M4 · 102,401 Blocks · 0 False Negatives)</h2>
+          <p class="muted">Mardo opens 50 GiB in 180 ms using 17 MiB RAM; the optional sparse-index plugin prunes 98.99% of blocks for 2.55 ms median search.</p>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="bench-table">
+          <thead>
+            <tr>
+              <th>Engine / Algorithm</th>
+              <th>Index Size</th>
+              <th>Build Speed</th>
+              <th>Peak RAM</th>
+              <th>Median Search</th>
+              <th>Prune Rate</th>
+              <th>False Neg</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="winner">
+              <td><strong>min-bloom (Mardo Plugin Default)</strong></td>
+              <td>500.31 MiB (0.977%)</td>
+              <td>2.18 GiB/s (22.9 s)</td>
+              <td>34.5 MiB</td>
+              <td><strong>2.55 ms</strong></td>
+              <td>98.99%</td>
+              <td>0</td>
+            </tr>
+            <tr>
+              <td>fw-bloom-cf (common-first)</td>
+              <td>500.38 MiB (0.977%)</td>
+              <td>1.35 GiB/s (36.9 s)</td>
+              <td>36.5 MiB</td>
+              <td>12.19 ms</td>
+              <td>98.02%</td>
+              <td>0</td>
+            </tr>
+            <tr>
+              <td>min-fuse8 (Binary Fuse 8)</td>
+              <td>302.84 MiB (0.591%)</td>
+              <td>0.61 GiB/s (82.3 s)</td>
+              <td>22.0 MiB</td>
+              <td>2,514.42 ms</td>
+              <td>58.76%</td>
+              <td>0</td>
+            </tr>
+            <tr>
+              <td>Unindexed 8-thread NEON SIMD scan</td>
+              <td>0 MiB</td>
+              <td>—</td>
+              <td>6.7 MiB</td>
+              <td>16,235.07 ms</td>
+              <td>0.00%</td>
+              <td>0</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>SupaDreambase · <a href="https://github.com/mardo-plugins/supadreambase-plugin" target="_blank" rel="noopener">github.com/mardo-plugins/supadreambase-plugin</a> · Mardo × Supabase × Dreambase</span>
+      <span>Mostly Harmless 50 GiB local log viewer · Open instantly · Search in 2.55 ms · Share in Markdown</span>
+    </div>
+  </footer>
+
+  <script src="./supabase-config.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

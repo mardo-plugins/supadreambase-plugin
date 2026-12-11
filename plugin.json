@@ -1,0 +1,37 @@
+{
+  "api": 1,
+  "id": "mardo.supadreambase-plugin",
+  "name": "SupaDreambase",
+  "version": "0.9.0",
+  "description": "Structured 120 Hz multi-GiB NDJSON/log viewer with sub-100ms sparse-index search, automatic Supabase CLI/API log pulling, Dreambase Launch Checklist diagnostics, and live Markdown incident report publishing.",
+  "main": "main.js",
+  "scope": "app",
+  "permissions": [
+    "exec:*",
+    "files",
+    "files:write",
+    "edit",
+    "network:*",
+    "clipboard"
+  ],
+  "commands": [
+    { "id": "toggle-viewer", "title": "Toggle Structured Log Viewer", "key": "cmd-shift-l" },
+    { "id": "toggle-split", "title": "Toggle Structured / Raw Split View" },
+    { "id": "toggle-sidebar", "title": "Toggle Supabase & Dreambase Sidebar", "key": "cmd-shift-b" },
+    { "id": "export-report", "title": "Export Pinned Evidence to Markdown Report" },
+    { "id": "pull-logs", "title": "Pull Remote Supabase Logs (NDJSON)" },
+    { "id": "run-checklist", "title": "Run Dreambase Launch Checklist Audit" },
+    { "id": "reindex", "title": "Rebuild Large Log Search Index" }
+  ],
+  "settings": [
+    { "id": "autoOpenStructured", "title": "Auto-open Structured Viewer for .ndjson / .jsonl / .log", "type": "boolean", "default": true },
+    { "id": "defaultViewMode", "title": "Default Log View Mode", "type": "choice", "choices": ["Structured", "Split", "Raw"], "default": "Structured" },
+    { "id": "sidebarSide", "title": "Supabase Sidebar Position", "type": "choice", "choices": ["Right", "Left"], "default": "Right" },
+    { "id": "supabaseUrl", "title": "Supabase Project URL (auto-detected if blank)", "type": "text", "default": "" },
+    { "id": "supabaseProjectRef", "title": "Supabase Project Ref (auto-detected if blank)", "type": "text", "default": "" },
+    { "id": "supabaseAnonKey", "title": "Supabase Publishable / Anon Key", "type": "secret" },
+    { "id": "supabaseServiceKey", "title": "Supabase Secret / Service Role Key (optional)", "type": "secret" },
+    { "id": "dreambaseApiKey", "title": "Dreambase API Key (optional)", "type": "secret" },
+    { "id": "defaultLogDir", "title": "Directory for Pulled Logs & Reports", "type": "text", "default": "" }
+  ]
+}
