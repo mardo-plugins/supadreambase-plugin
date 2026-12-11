@@ -154,11 +154,11 @@ const SIDEBAR_HTML = `<link rel="stylesheet" href="plugin:sidebar.css">
         <div class="sb-card-title"><span>Pull Remote Logs (CLI NDJSON)</span></div>
         <div class="sb-row">
           <select class="sb-select" id="sb-service-select">
-            <option value="all">All Services</option>
-            <option value="postgres" selected>Postgres</option>
+            <option value="all" selected>All Services</option>
+            <option value="functions">Functions</option>
+            <option value="postgres">Postgres</option>
             <option value="auth">Auth</option>
             <option value="edge">Edge / API</option>
-            <option value="functions">Functions</option>
             <option value="storage">Storage</option>
             <option value="realtime">Realtime</option>
           </select>
@@ -699,8 +699,28 @@ export function onLoad({ mardo, settings }) {
     recomputeChecklist();
   }
 
+  async function openAnyFileInMardo(fullPath, winId) {
+    const root = dirName(fullPath);
+    const name = baseName(fullPath);
+    try {
+      const app = mardo.appInfo();
+      if (Array.isArray(app.projects) && app.projects.includes(root)) {
+        const edId = await mardo.openFile({ root, path: name, window: winId || "new", focus: true });
+        if (edId) return true;
+      }
+    } catch (_) {}
+    // Fallback for files outside active project roots: open directly in Mardo.app via macOS `open`
+    const res = await mardo.exec({
+      mode: "run",
+      program: "/usr/bin/open",
+      args: ["-a", "Mardo", fullPath],
+      cwd: "/",
+      timeoutMs: 8000,
+    });
+    return Boolean(res && res.code === 0);
+  }
+
   async function openMarkdownDocument(markdown, suggestedName) {
-    const winId = state.activeWindow || mardo.appInfo().windows[0];
     // Try writing into active folder / default log dir if available so user gets a real .md file
     const outDir = String(settings.defaultLogDir || "").trim() || (state.filePath ? dirName(state.filePath) : "/Users/spawrks/dev/active/supabase");
     const safeName = suggestedName || `incident-report-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.md`;
@@ -715,7 +735,7 @@ export function onLoad({ mardo, settings }) {
       stdin: markdown,
     });
     if (wr && wr.code === 0) {
-      const opened = await mardo.openFile({ root: outDir, path: safeName, window: "new", focus: true });
+      const opened = await openAnyFileInMardo(fullPath, "new");
       if (opened) return { ok: true, path: fullPath };
     }
 
@@ -854,7 +874,7 @@ export function onLoad({ mardo, settings }) {
           const cur = state.viewModeByWin.get(winId) || defaultMode();
           state.viewModeByWin.set(winId, cur === "Split" ? "Structured" : "Split");
         } else if (command === "toggle-sidebar") {
-          const next = !(state.sidebarOpenByWin.get(winId) === true);
+          const next = !(state.sidebarOpenByWin.get(winId) !== false);
           state.sidebarOpenByWin.set(winId, next);
         } else if (command === "export-report") {
           await handleExportMarkdown({});
@@ -865,7 +885,7 @@ export function onLoad({ mardo, settings }) {
           state.busy = false;
           if (res.ok) {
             showToast(`Pulled ${res.count} live NDJSON lines! Opening…`, false);
-            await mardo.openFile({ root: dirName(res.path), path: baseName(res.path), window: winId, focus: true });
+            await openAnyFileInMardo(res.path, winId);
           } else {
             showToast(res.error, true);
           }
@@ -985,7 +1005,7 @@ export function onLoad({ mardo, settings }) {
           state.busy = false;
           if (res.ok) {
             showToast(`Pulled ${res.count} live NDJSON lines! Opening in Mardo…`, false);
-            await mardo.openFile({ root: dirName(res.path), path: baseName(res.path), window: winId || "new", focus: true });
+            await openAnyFileInMardo(res.path, winId);
           } else {
             showToast(res.error || "Pull failed", true);
           }
@@ -1003,7 +1023,8 @@ export function onLoad({ mardo, settings }) {
         } else if (data.type === "openLocalLog") {
           const base = "/Users/spawrks/dev/active/supabase";
           const fname = data.target === "50g" ? "supabase-logs-50g.ndjson" : "supabase-logs-50g.control.ndjson";
-          await mardo.openFile({ root: base, path: fname, window: winId || "new", focus: true });
+          const ok = await openAnyFileInMardo(`${base}/${fname}`, winId);
+          if (!ok) showToast(`Could not open ${fname}`, true);
         } else if (data.type === "runChecklistAudit") {
           state.busy = true;
           showToast("Running live Postgres RPC + Dreambase Launch Checklist audit…", false);
@@ -1109,7 +1130,7 @@ export function onLoad({ mardo, settings }) {
           });
         }
 
-        const sidebarOpen = state.sidebarOpenByWin.get(winId) === true;
+        const sidebarOpen = state.sidebarOpenByWin.get(winId) !== false;
         if (sidebarOpen) {
           items.push({
             id: "sls-sidebar-" + winId,

@@ -26,12 +26,13 @@ export function createSupabaseClient({ mardo, settings }) {
     const key = (useService && conn.serviceKey) ? conn.serviceKey : conn.anonKey;
     const bearer = (useService && conn.serviceKey)
       ? conn.serviceKey
-      : (conn.accessToken || conn.anonKey);
-    return {
+      : (conn.accessToken || (String(conn.anonKey || "").startsWith("eyJ") ? conn.anonKey : ""));
+    const hdrs = {
       apikey: key,
-      Authorization: `Bearer ${bearer}`,
       "Content-Type": "application/json",
     };
+    if (bearer) hdrs.Authorization = `Bearer ${bearer}`;
+    return hdrs;
   }
 
   async function runShell(cmd, cwd = "/", timeoutMs = 15000) {
@@ -89,6 +90,18 @@ export function createSupabaseClient({ mardo, settings }) {
     return null;
   }
 
+  function parseCliJson(stdout) {
+    if (!stdout) return null;
+    const lines = String(stdout).split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const t = lines[i].trim();
+      if (t.startsWith("{") || t.startsWith("[")) {
+        try { return JSON.parse(t); } catch (_) {}
+      }
+    }
+    try { return JSON.parse(stdout); } catch (_) { return null; }
+  }
+
   async function detectConnection(hintDirs = []) {
     conn.lastError = "";
     // 1. Settings take priority if explicitly provided
@@ -107,34 +120,33 @@ export function createSupabaseClient({ mardo, settings }) {
       if (!conn.detectedFrom) conn.detectedFrom = local.source;
     }
 
-    // 3. Check official Supabase CLI & hosted projects list
+    // 3. Check official Supabase CLI & hosted projects list (CLI 3.6+ returns {projects:[...]})
     const ver = await runShell("PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" supabase --version", "/", 4000);
     conn.cliAvailable = Boolean(ver && ver.code === 0);
 
     if (conn.cliAvailable) {
       const listRes = await runShell(
-        "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" supabase projects list --output json",
+        "PATH=\"/opt/homebrew/bin:/usr/local/bin:$PATH\" supabase projects list --output-format json",
         "/",
         10000
       );
       if (listRes && listRes.code === 0 && listRes.stdout) {
-        try {
-          const parsed = JSON.parse(listRes.stdout);
-          if (Array.isArray(parsed)) {
-            conn.cliLoggedIn = true;
-            conn.projects = parsed.map((p) => ({
-              ref: p.id || p.ref || "",
-              name: p.name || p.id || "",
-              region: p.region || "",
-              status: p.status || "ACTIVE",
-            })).filter((p) => p.ref);
+        const parsed = parseCliJson(listRes.stdout);
+        const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.projects) ? parsed.projects : null);
+        if (list) {
+          conn.cliLoggedIn = true;
+          conn.projects = list.map((p) => ({
+            ref: p.ref || p.id || "",
+            name: p.name || p.ref || p.id || "",
+            region: p.region || "",
+            status: p.status || "ACTIVE",
+          })).filter((p) => p.ref);
 
-            if (!conn.projectRef && conn.projects.length > 0) {
-              conn.projectRef = conn.projects[0].ref;
-              conn.detectedFrom = conn.detectedFrom || "Supabase CLI";
-            }
+          if (!conn.projectRef && conn.projects.length > 0) {
+            conn.projectRef = conn.projects[0].ref;
+            conn.detectedFrom = conn.detectedFrom || "Supabase CLI";
           }
-        } catch (_) {}
+        }
       } else {
         conn.cliLoggedIn = false;
       }
@@ -159,21 +171,20 @@ export function createSupabaseClient({ mardo, settings }) {
 
   async function fetchApiKeysForProject(ref) {
     const res = await runShell(
-      `PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" supabase projects api-keys --project-ref ${shellQuote(ref)} --output json`,
+      `PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" supabase projects api-keys --remote=${shellQuote(ref)} --output-format json`,
       "/",
       10000
     );
     if (!res || res.code !== 0 || !res.stdout) return false;
-    try {
-      const rows = JSON.parse(res.stdout);
-      if (Array.isArray(rows)) {
-        const pub = rows.find((r) => r.name === "anon" || r.type === "publishable" || String(r.api_key || "").startsWith("sb_publishable_"));
-        if (pub && pub.api_key) {
-          conn.anonKey = pub.api_key;
-          return true;
-        }
-      }
-    } catch (_) {}
+    const parsed = parseCliJson(res.stdout);
+    const rows = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.keys) ? parsed.keys : []);
+    const pub =
+      rows.find((r) => r.type === "publishable" || String(r.api_key || "").startsWith("sb_publishable_")) ||
+      rows.find((r) => r.name === "anon");
+    if (pub && pub.api_key) {
+      conn.anonKey = pub.api_key;
+      return true;
+    }
     return false;
   }
 
@@ -234,14 +245,14 @@ export function createSupabaseClient({ mardo, settings }) {
     return false;
   }
 
-  async function pullRemoteLogs({ service = "postgres", since = "1h", level = "", limit = 500, outDir = "" }) {
+  async function pullRemoteLogs({ service = "all", since = "1h", level = "", limit = 250, outDir = "" }) {
     if (!conn.cliAvailable) return { ok: false, error: "Supabase CLI not found on PATH." };
     if (!conn.cliLoggedIn) return { ok: false, error: "Run `supabase login` in your terminal first, then click Reconnect." };
     if (!conn.projectRef) return { ok: false, error: "Select a Supabase project first." };
 
     const targetDir = outDir || String(settings.defaultLogDir || "").trim() || "/Users/spawrks/dev/active/supabase";
     const services = service === "all"
-      ? ["postgres", "auth", "edge", "functions", "storage", "realtime"]
+      ? ["functions", "postgres", "edge", "auth", "storage", "realtime"]
       : [service];
 
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -250,16 +261,28 @@ export function createSupabaseClient({ mardo, settings }) {
     const allLines = [];
     for (const svc of services) {
       const levelArg = level ? `--level ${shellQuote(level)}` : "";
-      const cmd = `PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" supabase logs --remote --project-ref ${shellQuote(conn.projectRef)} --service ${shellQuote(svc)} --since ${shellQuote(since)} --limit ${Math.min(1000, Math.max(10, Number(limit) || 500))} ${levelArg} --output-format stream-json`;
-      const res = await runShell(cmd, targetDir, 25000);
+      const cmd = `PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" supabase logs --remote=${shellQuote(conn.projectRef)} --service ${shellQuote(svc)} --since ${shellQuote(since)} --limit ${Math.min(1000, Math.max(10, Number(limit) || 250))} ${levelArg} --output-format stream-json`;
+      const res = await runShell(cmd, targetDir, 20000);
       if (res && res.code === 0 && res.stdout) {
         for (const raw of res.stdout.split(/\r?\n/)) {
           const t = raw.trim();
           if (!t.startsWith("{")) continue;
           try {
             const obj = JSON.parse(t);
-            if (!obj.stream) obj.stream = `${svc}_logs`;
-            allLines.push(JSON.stringify(obj));
+            if (obj.type === "log-entry" && obj.data) {
+              const d = obj.data;
+              allLines.push(JSON.stringify({
+                id: d.id || undefined,
+                timestamp: d.timestamp || obj.timestamp || d.ts_ms,
+                stream: d.source || `${obj.service || svc}_logs`,
+                level: d.level || d.severity_text || undefined,
+                event_message: d.event_message || obj.line || "",
+                metadata: [d.log_attributes || d],
+              }));
+            } else {
+              if (!obj.stream) obj.stream = `${svc}_logs`;
+              allLines.push(JSON.stringify(obj));
+            }
           } catch (_) {
             allLines.push(t);
           }

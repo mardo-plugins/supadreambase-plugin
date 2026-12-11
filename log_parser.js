@@ -92,7 +92,19 @@ export function parseLogLine(raw, byteOffset, byteLength) {
   return parsePlainLogLine(trimmed, byteOffset, byteLength);
 }
 
-function parseJsonEvent(obj, raw, byteOffset, byteLength) {
+function parseJsonEvent(rawObj, raw, byteOffset, byteLength) {
+  // Unwrap Supabase CLI 3.6+ `--output-format stream-json` envelopes cleanly
+  const obj = (rawObj && rawObj.type === "log-entry" && rawObj.data)
+    ? {
+        id: rawObj.data.id,
+        timestamp: rawObj.data.timestamp || rawObj.timestamp || rawObj.data.ts_ms,
+        stream: rawObj.data.source || rawObj.service || rawObj.stream,
+        level: rawObj.data.level || rawObj.data.severity_text,
+        event_message: rawObj.data.event_message || rawObj.line || "",
+        metadata: [rawObj.data.log_attributes || rawObj.data],
+      }
+    : rawObj;
+
   const ts = formatTimestamp(obj.timestamp ?? obj.ts ?? obj.time ?? obj.created_at);
   const rawStream = String(obj.stream || obj.service || obj.source || obj.component || "").toLowerCase();
   const streamInfo = STREAM_LABELS[rawStream] || { key: "app", label: rawStream ? rawStream.replace(/_logs$/, "") : "App" };
@@ -106,12 +118,12 @@ function parseJsonEvent(obj, raw, byteOffset, byteLength) {
 
   let msg = obj.event_message ?? obj.message ?? obj.msg ?? "";
   let nestedAuth = null;
-  if (typeof msg === "string" && msg.startsWith("{") && msg.endsWith("}")) {
+  if (typeof msg === "string" && msg.trim().startsWith("{") && msg.trim().endsWith("}")) {
     try {
-      nestedAuth = JSON.parse(msg);
+      nestedAuth = JSON.parse(msg.trim());
       const pathPart = nestedAuth.path ? ` ${nestedAuth.method || ""} ${nestedAuth.path}` : "";
       const stPart = nestedAuth.status ? ` → ${nestedAuth.status}` : "";
-      msg = `${nestedAuth.msg || nestedAuth.error || "auth event"}${pathPart}${stPart}`.trim();
+      msg = `${nestedAuth.msg || nestedAuth.error || "event"}${pathPart}${stPart}`.trim();
     } catch (_) {}
   } else if (typeof msg !== "string") {
     msg = JSON.stringify(msg);
