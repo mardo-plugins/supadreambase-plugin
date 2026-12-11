@@ -4,6 +4,20 @@ const connDot = document.getElementById("sb-dot");
 const connBadge = document.getElementById("sb-conn-badge");
 const toastEl = document.getElementById("sb-toast");
 
+// Live Activity Console elements
+const actBox = document.getElementById("sb-activity");
+const actTitle = document.getElementById("sb-act-title");
+const actTimer = document.getElementById("sb-act-timer");
+const actCancelBtn = document.getElementById("sb-act-cancel");
+const actDismissBtn = document.getElementById("sb-act-dismiss");
+const actCmdText = document.getElementById("sb-cmd-text");
+const actCopyCmdBtn = document.getElementById("sb-copy-cmd");
+const actProgFill = document.getElementById("sb-prog-fill");
+const actStatsLeft = document.getElementById("sb-act-stats-left");
+const actStatsRight = document.getElementById("sb-act-stats-right");
+const actSvcPills = document.getElementById("sb-svc-pills");
+const actTerm = document.getElementById("sb-term");
+
 const tabBtns = Array.from(document.querySelectorAll(".sb-tab"));
 const panels = {
   supabase: document.getElementById("sb-panel-supabase"),
@@ -49,7 +63,19 @@ const S = {
   data: null,
   dirty: true,
   raf: false,
+  timerRaf: false,
+  lastTermSig: "",
 };
+
+function tickLiveTimer() {
+  S.timerRaf = false;
+  const act = S.data && S.data.activity;
+  if (!act || act.phase !== "running" || !act.startedAt) return;
+  const sec = Math.max(0, (Date.now() - Number(act.startedAt)) / 1000);
+  actTimer.textContent = sec < 10 ? `${sec.toFixed(1)}s` : `${sec.toFixed(0)}s`;
+  S.timerRaf = true;
+  requestAnimationFrame(tickLiveTimer);
+}
 
 function send(payload) {
   if (typeof mardo !== "undefined" && mardo.send && itemEl) {
@@ -145,6 +171,22 @@ refreshFeedBtn.addEventListener("click", (ev) => {
   send({ type: "refreshFeed" });
 });
 
+actCancelBtn.addEventListener("click", (ev) => {
+  ev.preventDefault();
+  send({ type: "cancelActivity" });
+});
+
+actDismissBtn.addEventListener("click", (ev) => {
+  ev.preventDefault();
+  send({ type: "dismissActivity" });
+});
+
+actCopyCmdBtn.addEventListener("click", (ev) => {
+  ev.preventDefault();
+  const cmd = S.data && S.data.activity && S.data.activity.command;
+  if (cmd) send({ type: "copyRaw", text: cmd });
+});
+
 pinnedList.addEventListener("click", (ev) => {
   const rm = ev.target.closest("[data-unpin-offset]");
   if (rm) {
@@ -199,8 +241,80 @@ function render() {
     connBadge.textContent = "Local Mode";
   }
 
-  // Toast
-  if (d.toast && d.toast.text) {
+  // Floof Logic Live Activity Console
+  const act = d.activity;
+  if (act && act.phase && act.phase !== "idle") {
+    actBox.className = `sb-activity ${act.phase}`;
+    actTitle.textContent = act.title || "Running…";
+    actCmdText.textContent = act.command || "";
+    actCmdText.title = act.command || "";
+    actCancelBtn.style.display = (act.phase === "running" && act.cancellable) ? "inline-block" : "none";
+    actDismissBtn.style.display = act.phase === "running" ? "none" : "inline-block";
+
+    if (act.phase === "running" && act.startedAt) {
+      const sec = Math.max(0, (Date.now() - Number(act.startedAt)) / 1000);
+      actTimer.textContent = sec < 10 ? `${sec.toFixed(1)}s` : `${sec.toFixed(0)}s`;
+      if (!S.timerRaf) {
+        S.timerRaf = true;
+        requestAnimationFrame(tickLiveTimer);
+      }
+    } else if (typeof act.elapsedMs === "number") {
+      actTimer.textContent = act.elapsedMs < 1000
+        ? `${Math.round(act.elapsedMs)} ms`
+        : `${(act.elapsedMs / 1000).toFixed(2)}s`;
+    } else {
+      actTimer.textContent = "";
+    }
+
+    const pct = Number(act.pct ?? -1);
+    if (act.phase === "running" && pct < 0) {
+      actProgFill.className = "sb-prog-fill indeterminate";
+      actProgFill.style.width = "";
+    } else {
+      actProgFill.className = "sb-prog-fill";
+      actProgFill.style.width = `${Math.max(0, Math.min(100, pct >= 0 ? pct : 100)).toFixed(0)}%`;
+    }
+
+    actStatsLeft.textContent = act.statsLeft || "";
+    actStatsRight.textContent = act.statsRight || "";
+
+    const svcCounts = act.serviceCounts && typeof act.serviceCounts === "object" ? act.serviceCounts : null;
+    const svcEntries = svcCounts ? Object.entries(svcCounts) : [];
+    if (svcEntries.length > 0) {
+      actSvcPills.className = "sb-svc-pills";
+      const sFrag = document.createDocumentFragment();
+      for (const [k, v] of svcEntries) {
+        const chip = document.createElement("span");
+        chip.className = Number(v) > 0 ? "sb-svc-chip hit" : "sb-svc-chip";
+        chip.textContent = `${k} ${v}`;
+        sFrag.appendChild(chip);
+      }
+      actSvcPills.replaceChildren(sFrag);
+    } else {
+      actSvcPills.className = "sb-svc-pills hidden";
+    }
+
+    const lines = Array.isArray(act.lines) ? act.lines : [];
+    const termSig = `${lines.length}:${lines[lines.length - 1]?.text || ""}`;
+    if (termSig !== S.lastTermSig) {
+      S.lastTermSig = termSig;
+      const lFrag = document.createDocumentFragment();
+      for (const ln of lines.slice(-18)) {
+        const row = document.createElement("div");
+        row.className = `sb-term-line ${ln.kind || ""}`;
+        row.textContent = ln.text || "";
+        row.title = ln.text || "";
+        lFrag.appendChild(row);
+      }
+      actTerm.replaceChildren(lFrag);
+      actTerm.scrollTop = actTerm.scrollHeight;
+    }
+  } else {
+    actBox.className = "sb-activity hidden";
+  }
+
+  // Secondary toast (only if no activity console is open)
+  if (d.toast && d.toast.text && (!act || act.phase === "idle")) {
     toastEl.textContent = d.toast.text;
     toastEl.className = d.toast.error ? "sb-toast error" : "sb-toast";
   } else {

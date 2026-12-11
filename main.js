@@ -138,6 +138,32 @@ const SIDEBAR_HTML = `<link rel="stylesheet" href="plugin:sidebar.css">
   </div>
 
   <div class="sb-body">
+    <div class="sb-activity hidden" id="sb-activity">
+      <div class="sb-act-head">
+        <div class="sb-act-title-wrap">
+          <span class="sb-pulse"></span>
+          <span class="sb-act-title" id="sb-act-title">Running…</span>
+        </div>
+        <div class="sb-act-right">
+          <span class="sb-act-timer" id="sb-act-timer">0.0s</span>
+          <button class="sb-act-mini danger" id="sb-act-cancel" style="display:none">Cancel</button>
+          <button class="sb-act-mini" id="sb-act-dismiss" style="display:none">Hide</button>
+        </div>
+      </div>
+      <div class="sb-cmd-bar">
+        <span class="sb-cmd-prompt">$</span>
+        <span class="sb-cmd-text" id="sb-cmd-text"></span>
+        <button class="sb-act-mini" id="sb-copy-cmd" title="Copy exact command">Copy</button>
+      </div>
+      <div class="sb-prog-track"><div class="sb-prog-fill" id="sb-prog-fill"></div></div>
+      <div class="sb-act-stats">
+        <span id="sb-act-stats-left"></span>
+        <span id="sb-act-stats-right"></span>
+      </div>
+      <div class="sb-svc-pills hidden" id="sb-svc-pills"></div>
+      <div class="sb-term" id="sb-term"></div>
+    </div>
+
     <div class="sb-toast hidden" id="sb-toast"></div>
 
     <div class="sb-panel" id="sb-panel-supabase">
@@ -241,6 +267,7 @@ export function onLoad({ mardo, settings }) {
   const state = {
     pluginDir: "",
     nodePath: "/opt/homebrew/bin/node",
+    supabasePath: "/opt/homebrew/bin/supabase",
     superSearchBin: "",
     sidebarOpenByWin: new Map(), // winId -> boolean
     viewModeByWin: new Map(),    // winId -> "Structured" | "Split" | "Raw"
@@ -284,6 +311,9 @@ export function onLoad({ mardo, settings }) {
     searchStream: null,
     searchStreamId: null,
     searchStdout: "",
+    pullStream: null,
+    pullStreamId: null,
+    pullCtx: null,
     streamSeq: 0,
     reqSeq: 0,
     lastSearchReqId: 0,
@@ -297,6 +327,19 @@ export function onLoad({ mardo, settings }) {
     supabase: sbClient.snapshot(),
     busy: false,
     toast: null,
+    activity: {
+      phase: "idle", // idle | running | done | error
+      title: "",
+      command: "",
+      startedAt: 0,
+      elapsedMs: null,
+      pct: -1,
+      cancellable: false,
+      statsLeft: "",
+      statsRight: "",
+      serviceCounts: null,
+      lines: [],
+    },
   };
 
   function baseName(p) {
@@ -322,6 +365,281 @@ export function onLoad({ mardo, settings }) {
 
   function showToast(text, error = false) {
     state.toast = text ? { text, error } : null;
+  }
+
+  function startActivity({ title, command, pct = -1, cancellable = false, statsLeft = "", statsRight = "", serviceCounts = null }) {
+    state.activity = {
+      phase: "running",
+      title,
+      command: command || "",
+      startedAt: Date.now(),
+      elapsedMs: null,
+      pct,
+      cancellable,
+      statsLeft,
+      statsRight,
+      serviceCounts,
+      lines: command ? [{ kind: "cmd", text: `$ ${command}` }] : [],
+    };
+  }
+
+  function pushActivityLine(text, kind = "") {
+    if (!text) return;
+    const clean = String(text).replace(/\s+/g, " ").trim();
+    if (!clean) return;
+    state.activity.lines.push({ kind, text: clean.slice(0, 220) });
+    if (state.activity.lines.length > 40) {
+      state.activity.lines.splice(0, state.activity.lines.length - 40);
+    }
+  }
+
+  function finishActivity({ ok = true, title, statsLeft, statsRight, line, lineKind }) {
+    const elapsed = state.activity.startedAt ? (Date.now() - state.activity.startedAt) : 0;
+    state.activity.phase = ok ? "done" : "error";
+    state.activity.elapsedMs = elapsed;
+    state.activity.pct = 100;
+    state.activity.cancellable = false;
+    if (title) state.activity.title = title;
+    if (statsLeft !== undefined) state.activity.statsLeft = statsLeft;
+    if (statsRight !== undefined) state.activity.statsRight = statsRight;
+    if (line) pushActivityLine(line, lineKind || (ok ? "ok" : "error"));
+  }
+
+  function killPullStream() {
+    if (state.pullStream) {
+      try { state.pullStream.kill(); } catch (_) {}
+      state.pullStream = null;
+    }
+    state.pullStreamId = null;
+    state.pullCtx = null;
+  }
+
+  async function startStreamingLogPull({ service = "all", since = "1h", limit = 250, winId }) {
+    if (!state.supabase.cliAvailable) {
+      startActivity({ title: "Supabase CLI Missing", command: "supabase --version" });
+      finishActivity({ ok: false, statsLeft: "Install supabase CLI", line: "supabase binary not found on PATH." });
+      return;
+    }
+    if (!state.supabase.cliLoggedIn) {
+      startActivity({ title: "Login Required", command: "supabase login" });
+      finishActivity({ ok: false, statsLeft: "CLI not authenticated", line: "Run `supabase login` in your terminal, then click Reconnect." });
+      return;
+    }
+    if (!state.supabase.projectRef) {
+      startActivity({ title: "No Project Selected", command: "supabase projects list --output-format json" });
+      finishActivity({ ok: false, statsLeft: "Select a project", line: "Pick a hosted project in the dropdown first." });
+      return;
+    }
+
+    killPullStream();
+    const ref = state.supabase.projectRef;
+    const services = service === "all"
+      ? ["postgres", "edge", "auth", "functions", "storage", "realtime"]
+      : [service];
+
+    const args = ["logs", `--remote=${ref}`];
+    for (const s of services) args.push("--service", s);
+    args.push("--since", since, "--limit", String(limit), "--output-format", "stream-json");
+
+    const cmdDisplay = `supabase ${args.join(" ")}`;
+    const serviceCounts = {};
+    for (const s of services) serviceCounts[s] = 0;
+
+    const targetDir = String(settings.defaultLogDir || "").trim() || "/Users/spawrks/dev/active/supabase";
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    const outPath = `${targetDir.replace(/\/$/, "")}/supabase-${ref}-${service}-${stamp}.ndjson`;
+
+    state.busy = true;
+    startActivity({
+      title: `Streaming ${service === "all" ? "All Services" : service} (${since})`,
+      command: cmdDisplay,
+      pct: 10,
+      cancellable: true,
+      statsLeft: "Connecting to Logflare…",
+      statsRight: "0 records · 0 B",
+      serviceCounts,
+    });
+
+    const pullId = "sls-pull-" + (++state.streamSeq);
+    state.pullStreamId = pullId;
+    state.pullCtx = {
+      id: pullId,
+      ref,
+      service,
+      since,
+      limit,
+      targetDir,
+      outPath,
+      winId,
+      stdoutBuf: "",
+      stderrBuf: "",
+      records: [],
+      bytes: 0,
+      cancelled: false,
+    };
+
+    const stream = await mardo.exec({
+      mode: "stream",
+      id: pullId,
+      program: state.supabasePath,
+      args,
+      cwd: targetDir,
+    });
+    if (!stream) {
+      state.busy = false;
+      state.pullStreamId = null;
+      state.pullCtx = null;
+      finishActivity({ ok: false, title: "Failed to spawn supabase CLI", line: `Unable to execute ${state.supabasePath}` });
+      return;
+    }
+    if (state.pullStreamId !== pullId) {
+      try { stream.kill(); } catch (_) {}
+      return;
+    }
+    state.pullStream = stream;
+  }
+
+  function handlePullChunk(streamName, text) {
+    const ctx = state.pullCtx;
+    if (!ctx) return;
+
+    if (streamName === "stderr") {
+      ctx.stderrBuf += text;
+      let nl;
+      while ((nl = ctx.stderrBuf.indexOf("\n")) >= 0) {
+        const line = ctx.stderrBuf.slice(0, nl).trim();
+        ctx.stderrBuf = ctx.stderrBuf.slice(nl + 1);
+        if (!line) continue;
+        if (line.includes("Target:")) {
+          state.activity.pct = Math.max(state.activity.pct, 20);
+          state.activity.statsLeft = "Connected · querying logs…";
+        } else if (line.includes("Loading page")) {
+          state.activity.pct = Math.max(state.activity.pct, 32);
+          state.activity.statsLeft = line;
+        }
+        pushActivityLine(line, line.toLowerCase().includes("error") ? "error" : "");
+      }
+      return;
+    }
+
+    ctx.stdoutBuf += text;
+    let nl;
+    while ((nl = ctx.stdoutBuf.indexOf("\n")) >= 0) {
+      const raw = ctx.stdoutBuf.slice(0, nl).trim();
+      ctx.stdoutBuf = ctx.stdoutBuf.slice(nl + 1);
+      if (!raw.startsWith("{")) continue;
+
+      let outLine = raw;
+      let svcKey = ctx.service === "all" ? "postgres" : ctx.service;
+      let preview = "";
+      let isErr = false;
+
+      try {
+        const obj = JSON.parse(raw);
+        if (obj.type === "log-entry" && obj.data) {
+          const d = obj.data;
+          svcKey = String(obj.service || d.service || svcKey).toLowerCase();
+          const msgRaw = String(d.event_message || obj.line || "").replace(/\s+/g, " ").trim();
+          const lv = String(d.level || d.severity_text || "INFO").toUpperCase();
+          isErr = lv.includes("ERR") || lv.includes("FATAL") || obj.stream === "stderr";
+          preview = `[${svcKey}] ${lv} ${msgRaw.slice(0, 90)}`;
+          outLine = JSON.stringify({
+            id: d.id || undefined,
+            timestamp: d.timestamp || obj.timestamp || d.ts_ms,
+            stream: d.source || `${svcKey}_logs`,
+            level: d.level || d.severity_text || undefined,
+            event_message: d.event_message || obj.line || "",
+            metadata: [d.log_attributes || d],
+          });
+        } else {
+          if (!obj.stream) obj.stream = `${svcKey}_logs`;
+          outLine = JSON.stringify(obj);
+          preview = `[${svcKey}] ${String(obj.event_message || "").slice(0, 90)}`;
+        }
+      } catch (_) {}
+
+      ctx.records.push(outLine);
+      ctx.bytes += outLine.length + 1;
+
+      if (state.activity.serviceCounts) {
+        const normKey = svcKey === "api" ? "edge" : svcKey;
+        if (normKey in state.activity.serviceCounts) {
+          state.activity.serviceCounts[normKey]++;
+        } else {
+          state.activity.serviceCounts[normKey] = 1;
+        }
+      }
+
+      const ratio = Math.min(1, ctx.records.length / Math.max(10, ctx.limit));
+      state.activity.pct = Math.max(state.activity.pct, 35 + Math.round(ratio * 55));
+      state.activity.statsLeft = "Streaming NDJSON…";
+      state.activity.statsRight = `${ctx.records.length} records · ${formatBytes(ctx.bytes)}`;
+
+      // Sample every line for the first 10, then every 5th line to keep micro-terminal readable
+      if (preview && (ctx.records.length <= 10 || ctx.records.length % 5 === 0 || isErr)) {
+        pushActivityLine(preview, isErr ? "error" : "ok");
+      }
+    }
+  }
+
+  async function finalizePullStream(code) {
+    const ctx = state.pullCtx;
+    state.pullStream = null;
+    state.pullStreamId = null;
+    state.pullCtx = null;
+    state.busy = false;
+    if (!ctx) return;
+
+    if (ctx.cancelled) {
+      finishActivity({
+        ok: false,
+        title: "Log Pull Cancelled",
+        statsLeft: `Stopped at ${ctx.records.length} records`,
+        statsRight: formatBytes(ctx.bytes),
+        line: "Stream terminated by user.",
+        lineKind: "warn",
+      });
+      return;
+    }
+
+    if (ctx.records.length === 0) {
+      finishActivity({
+        ok: false,
+        title: code === 0 ? `No ${ctx.service} logs in last ${ctx.since}` : `CLI exited (${code})`,
+        statsLeft: "0 records returned",
+        statsRight: "0 B",
+        line: "Try 'Trigger Live Incident Burst' first or widen time window to 24h.",
+        lineKind: "warn",
+      });
+      return;
+    }
+
+    state.activity.pct = 94;
+    state.activity.statsLeft = "Writing local .ndjson…";
+    const payload = ctx.records.join("\n") + "\n";
+    const wr = await mardo.exec({
+      mode: "run",
+      program: state.nodePath,
+      args: ["-e", "const fs=require('fs'); fs.writeFileSync(process.argv[1], fs.readFileSync(0,'utf8'));", ctx.outPath],
+      cwd: ctx.targetDir,
+      timeoutMs: 10000,
+      stdin: payload,
+    });
+    if (!wr || wr.code !== 0) {
+      finishActivity({ ok: false, title: "Write Failed", line: `Could not write ${ctx.outPath}` });
+      return;
+    }
+
+    pushActivityLine(`Wrote ${ctx.records.length} records (${formatBytes(ctx.bytes)}) → ${baseName(ctx.outPath)}`, "ok");
+    const opened = await openAnyFileInMardo(ctx.outPath, ctx.winId);
+    finishActivity({
+      ok: true,
+      title: `Pulled ${ctx.records.length} Live Logs`,
+      statsLeft: opened ? `Opened ${baseName(ctx.outPath)}` : `Saved ${baseName(ctx.outPath)}`,
+      statsRight: `${ctx.records.length} records · ${formatBytes(ctx.bytes)}`,
+      line: opened ? "Opened in Mardo Structured Log Studio ✓" : "Saved to disk ✓",
+      lineKind: "ok",
+    });
   }
 
   function currentTargetEditor(preferredWindow) {
@@ -350,6 +668,7 @@ export function onLoad({ mardo, settings }) {
       args: [
         "-c",
         `echo "NODE=$(command -v node || echo /opt/homebrew/bin/node)";
+         echo "SUPA=$(PATH=/opt/homebrew/bin:/usr/local/bin:$PATH command -v supabase || echo /opt/homebrew/bin/supabase)";
          for p in "${state.pluginDir}" "$HOME/Library/Application Support/Mardo/Plugins/mardo.supadreambase-plugin.mardoplugin" "/Users/spawrks/dev/active/mardo-plugins/supadreambase-plugin"; do
            if [ -n "$p" ] && [ -f "$p/slice_reader.mjs" ]; then echo "PDIR=$p"; break; fi
          done;
@@ -363,6 +682,7 @@ export function onLoad({ mardo, settings }) {
     if (probe && probe.code === 0 && probe.stdout) {
       for (const line of probe.stdout.split(/\r?\n/)) {
         if (line.startsWith("NODE=")) state.nodePath = line.slice(5).trim() || state.nodePath;
+        else if (line.startsWith("SUPA=")) state.supabasePath = line.slice(5).trim() || state.supabasePath;
         else if (line.startsWith("PDIR=")) state.pluginDir = line.slice(5).trim();
         else if (line.startsWith("SSBIN=")) state.superSearchBin = line.slice(6).trim();
       }
@@ -773,7 +1093,14 @@ export function onLoad({ mardo, settings }) {
 
   async function handlePublishToSupabase(opts = {}) {
     state.busy = true;
-    showToast("Publishing Markdown report to Supabase DB + Storage + Realtime…", false);
+    const ref = state.supabase.projectRef || "supabase";
+    startActivity({
+      title: "Publishing Incident Report",
+      command: `POST https://${ref}.supabase.co/rest/v1/incident_reports + Storage`,
+      pct: -1,
+      statsLeft: "Uploading .md + .ndjson + DB insert…",
+      statsRight: `${state.pinned.length} pinned`,
+    });
     const md = buildMarkdownIncidentReport({
       title: opts.title,
       summary: opts.summary,
@@ -801,10 +1128,21 @@ export function onLoad({ mardo, settings }) {
     });
     state.busy = false;
     if (pub.ok) {
-      showToast(`Published to Supabase DB + Storage! Report ID: ${String(pub.report?.id || "").slice(0, 8)}`, false);
       state.recentIncidents = await sbClient.fetchRecentIncidents();
+      finishActivity({
+        ok: true,
+        title: "Published to Supabase",
+        statsLeft: `Report ${String(pub.report?.id || "").slice(0, 8)} live`,
+        statsRight: `${formatBytes(md.length)} MD`,
+        line: `Stored in Postgres + Storage bucket incident-artifacts + Realtime ✓`,
+      });
     } else {
-      showToast(pub.error || "Publish failed", true);
+      finishActivity({
+        ok: false,
+        title: "Publish Failed",
+        statsLeft: "Check Auth / RLS",
+        line: pub.error || "Publish failed",
+      });
     }
   }
 
@@ -880,21 +1218,24 @@ export function onLoad({ mardo, settings }) {
           await handleExportMarkdown({});
         } else if (command === "pull-logs") {
           state.sidebarOpenByWin.set(winId, true);
-          state.busy = true;
-          const res = await sbClient.pullRemoteLogs({ service: "postgres", since: "1h" });
-          state.busy = false;
-          if (res.ok) {
-            showToast(`Pulled ${res.count} live NDJSON lines! Opening…`, false);
-            await openAnyFileInMardo(res.path, winId);
-          } else {
-            showToast(res.error, true);
-          }
+          await startStreamingLogPull({ service: "all", since: "1h", winId });
         } else if (command === "run-checklist") {
           state.sidebarOpenByWin.set(winId, true);
+          startActivity({
+            title: "Dreambase Launch Checklist Audit",
+            command: `POST /rest/v1/rpc/get_launch_checklist_diagnostics + /functions/v1/incident-triage`,
+            pct: -1,
+            statsLeft: "Auditing Postgres catalog & logs…",
+          });
           const diag = await sbClient.runLiveDiagnostics(state.pinned);
           state.supabase = sbClient.snapshot();
           recomputeChecklist();
-          showToast(diag.ok ? "Dreambase 17-Point Launch Checklist updated!" : (diag.error || "Audit finished locally"), !diag.ok);
+          finishActivity({
+            ok: diag.ok || !state.supabase.connected,
+            title: "Dreambase Audit Complete",
+            statsLeft: diag.ok ? `Score ${diag.triage?.score ?? 100}%` : "Local log correlation",
+            line: diag.ok ? `Postgres ${diag.dbDiagnostics?.postgres_version || ""} · ${diag.dbDiagnostics?.total_public_tables ?? 0} tables audited ✓` : (diag.error || "Audit finished locally"),
+          });
         } else if (command === "reindex") {
           if (info && info.path && isLogPath(info.path)) {
             await startLogWorkersFor(info, true);
@@ -977,19 +1318,42 @@ export function onLoad({ mardo, settings }) {
           await handleExportMarkdown(data);
         } else if (data.type === "publishReport") {
           await handlePublishToSupabase(data);
+        } else if (data.type === "cancelActivity") {
+          if (state.pullCtx) {
+            state.pullCtx.cancelled = true;
+            if (state.pullStream) {
+              try { state.pullStream.kill(); } catch (_) {}
+            }
+          }
+        } else if (data.type === "dismissActivity") {
+          state.activity.phase = "idle";
         } else if (data.type === "reconnectSupabase") {
           state.busy = true;
-          showToast("Auto-detecting Supabase CLI & project config…", false);
+          startActivity({
+            title: "Connecting to Supabase CLI",
+            command: "supabase projects list --output-format json",
+            pct: -1,
+            statsLeft: "Detecting local .env + CLI projects…",
+          });
           await refreshSupabaseAll();
           state.busy = false;
-          showToast(
-            state.supabase.connected
-              ? `Connected to ${state.supabase.projectRef}`
-              : (state.supabase.cliLoggedIn ? "CLI authenticated — pick a project." : "Run `supabase login` in terminal, then click Reconnect."),
-            !state.supabase.connected && !state.supabase.cliLoggedIn
-          );
+          finishActivity({
+            ok: state.supabase.connected || state.supabase.cliLoggedIn,
+            title: state.supabase.connected ? `Connected: ${state.supabase.projectRef}` : "Supabase Discovery",
+            statsLeft: state.supabase.connected ? state.supabase.supabaseUrl : (state.supabase.cliLoggedIn ? "CLI ready" : "Not logged in"),
+            statsRight: `${state.supabase.projects.length} project(s)`,
+            line: state.supabase.connected
+              ? `Active project ${state.supabase.projectRef} · ${state.recentIncidents.length} reports, ${state.recentTelemetry.length} telemetry events ✓`
+              : "Run `supabase login` in your terminal, then click Reconnect.",
+          });
         } else if (data.type === "selectProject") {
           state.busy = true;
+          startActivity({
+            title: `Switching to ${data.projectRef}`,
+            command: `supabase projects api-keys --remote=${data.projectRef} --output-format json`,
+            pct: -1,
+            statsLeft: "Fetching publishable key & telemetry…",
+          });
           state.supabase = await sbClient.selectProject(data.projectRef);
           if (state.supabase.connected) {
             state.recentIncidents = await sbClient.fetchRecentIncidents();
@@ -997,42 +1361,89 @@ export function onLoad({ mardo, settings }) {
           }
           recomputeChecklist();
           state.busy = false;
-          showToast(`Switched to Supabase project ${data.projectRef}`, false);
+          finishActivity({
+            ok: state.supabase.connected,
+            title: `Connected: ${data.projectRef}`,
+            statsLeft: state.supabase.supabaseUrl,
+            statsRight: `${state.recentIncidents.length} reports`,
+            line: `Switched to ${data.projectRef} ✓`,
+          });
         } else if (data.type === "pullRemoteLogs") {
-          state.busy = true;
-          showToast(`Pulling ${data.service} logs (${data.since}) via supabase CLI…`, false);
-          const res = await sbClient.pullRemoteLogs({ service: data.service, since: data.since });
-          state.busy = false;
-          if (res.ok) {
-            showToast(`Pulled ${res.count} live NDJSON lines! Opening in Mardo…`, false);
-            await openAnyFileInMardo(res.path, winId);
-          } else {
-            showToast(res.error || "Pull failed", true);
-          }
+          await startStreamingLogPull({ service: data.service || "all", since: data.since || "1h", winId });
         } else if (data.type === "triggerBurst") {
           state.busy = true;
-          showToast("Invoking traffic-burst Edge Function (DB + RLS + Storage + Realtime)…", false);
+          const ref = state.supabase.projectRef || "supabase";
+          startActivity({
+            title: "Triggering Live Incident Burst",
+            command: `POST https://${ref}.supabase.co/functions/v1/traffic-burst`,
+            pct: -1,
+            statsLeft: "Running DB writes + RLS denial + Storage + Realtime…",
+          });
           const res = await sbClient.triggerTrafficBurst(data.scenario || "checkout-deadlock");
           state.busy = false;
           if (res.ok) {
-            showToast(`Live burst fired! trace_id=${res.data.trace_id} (${res.data.elapsed_ms}ms)`, false);
             state.recentTelemetry = await sbClient.fetchRecentTelemetry();
+            const d = res.data || {};
+            pushActivityLine(`orders_inserted=${d.orders_inserted ?? 0} · rls_denied_verified=${Boolean(d.rls_denied_verified)}`, "ok");
+            if (d.storage_path) pushActivityLine(`storage: incident-artifacts/${d.storage_path}`, "ok");
+            finishActivity({
+              ok: true,
+              title: "Live Incident Burst Fired",
+              statsLeft: `trace_id: ${d.trace_id || "ok"}`,
+              statsRight: `${d.elapsed_ms || 0} ms`,
+              line: `Realtime telemetry emitted — click 'Pull Live Logs' to inspect in Mardo ✓`,
+            });
           } else {
-            showToast(res.error || "Burst failed", true);
+            finishActivity({ ok: false, title: "Incident Burst Failed", line: res.error || "Burst failed" });
           }
         } else if (data.type === "openLocalLog") {
           const base = "/Users/spawrks/dev/active/supabase";
           const fname = data.target === "50g" ? "supabase-logs-50g.ndjson" : "supabase-logs-50g.control.ndjson";
+          startActivity({
+            title: `Opening ${fname}`,
+            command: `open -a Mardo ${base}/${fname}`,
+            pct: 50,
+            statsLeft: "Launching Mardo mmap viewer…",
+          });
           const ok = await openAnyFileInMardo(`${base}/${fname}`, winId);
-          if (!ok) showToast(`Could not open ${fname}`, true);
+          finishActivity({
+            ok,
+            title: ok ? `Opened ${fname}` : `Failed to Open ${fname}`,
+            statsLeft: ok ? "Mounted in Structured Log Studio" : "Check file path",
+            line: ok ? `${base}/${fname} ✓` : `Could not open ${base}/${fname}`,
+          });
         } else if (data.type === "runChecklistAudit") {
           state.busy = true;
-          showToast("Running live Postgres RPC + Dreambase Launch Checklist audit…", false);
+          const ref = state.supabase.projectRef || "local";
+          startActivity({
+            title: "Running Dreambase 17-Point Audit",
+            command: `POST https://${ref}.supabase.co/functions/v1/incident-triage`,
+            pct: -1,
+            statsLeft: "Querying Postgres catalog RPC + log patterns…",
+          });
           const res = await sbClient.runLiveDiagnostics(state.pinned);
           state.supabase = sbClient.snapshot();
           recomputeChecklist();
           state.busy = false;
-          showToast(res.ok ? `Audit complete (score ${res.triage?.score ?? "updated"}%)` : (res.error || "Evaluated against local logs."), !res.ok && state.supabase.connected);
+          if (res.ok) {
+            const db = res.dbDiagnostics || {};
+            pushActivityLine(`Postgres ${db.postgres_version || ""} · ${db.total_public_tables ?? 0} public tables · ${(db.tables_without_rls || []).length} missing RLS`, "ok");
+            finishActivity({
+              ok: true,
+              title: `Dreambase Audit (${res.triage?.score ?? 100}%)`,
+              statsLeft: `${res.triage?.pass_count ?? 0} pass · ${res.triage?.warn_count ?? 0} warn · ${res.triage?.fail_count ?? 0} fail`,
+              statsRight: "dreambase.com",
+              line: "Audit persisted to public.launch_checklist_runs ✓",
+            });
+          } else {
+            finishActivity({
+              ok: !state.supabase.connected,
+              title: "Checklist Evaluated Locally",
+              statsLeft: "Based on active log window",
+              line: res.error || "Connect hosted project for live Postgres catalog RPC.",
+              lineKind: "warn",
+            });
+          }
         } else if (data.type === "refreshFeed") {
           state.recentIncidents = await sbClient.fetchRecentIncidents();
           state.recentTelemetry = await sbClient.fetchRecentTelemetry();
@@ -1042,6 +1453,10 @@ export function onLoad({ mardo, settings }) {
         }
       },
       execOutput({ id, stream, text }) {
+        if (id === state.pullStreamId) {
+          handlePullChunk(stream, text);
+          return;
+        }
         if (stream !== "stdout") return;
         if (id === state.sliceStreamId) {
           state.sliceStdout += text;
@@ -1061,7 +1476,11 @@ export function onLoad({ mardo, settings }) {
           }
         }
       },
-      execExit({ id }) {
+      async execExit({ id, code }) {
+        if (id === state.pullStreamId) {
+          await finalizePullStream(code);
+          return;
+        }
         if (id === state.sliceStreamId) state.sliceStream = null;
         if (id === state.searchStreamId) state.searchStream = null;
       },
@@ -1145,6 +1564,7 @@ export function onLoad({ mardo, settings }) {
               recentTelemetry: state.recentTelemetry,
               busy: state.busy,
               toast: state.toast,
+              activity: state.activity,
             },
           });
         } else {
@@ -1163,6 +1583,7 @@ export function onLoad({ mardo, settings }) {
     },
     onUnload() {
       killStreams();
+      killPullStream();
     },
   };
 }
