@@ -329,6 +329,8 @@ export function onLoad({ mardo, settings }) {
     supabase: sbClient.snapshot(),
     busy: false,
     toast: null,
+    skipNextRender: false,
+    lastProgressRenderAt: 0,
     activity: {
       phase: "idle", // idle | running | done | error
       title: "",
@@ -822,6 +824,7 @@ export function onLoad({ mardo, settings }) {
       "--file", info.path,
       "--index-dir", "auto",
       "--algo", "min-bloom",
+      "--threads", "4",
     ];
     if (forceReindex) ssArgs.push("--force");
 
@@ -1010,14 +1013,15 @@ export function onLoad({ mardo, settings }) {
 
   function handleSuperSearchLine(line) {
     const trimmed = line.trim();
-    if (!trimmed.startsWith("{")) return;
+    if (!trimmed.startsWith("{")) return "ignore";
     let msg;
-    try { msg = JSON.parse(trimmed); } catch (_) { return; }
+    try { msg = JSON.parse(trimmed); } catch (_) { return "ignore"; }
 
     if (msg.type === "progress") {
       state.indexPhase = "indexing";
       state.indexPctDone = Number(msg.pct || 0);
       state.gibPerSec = Number(msg.gibPerSec || 0);
+      return "progress";
     } else if (msg.type === "ready") {
       state.indexPhase = "ready";
       state.indexPctDone = 100;
@@ -1248,6 +1252,7 @@ export function onLoad({ mardo, settings }) {
   return {
     on: {
       ready() {
+        state.skipNextRender = false;
         // Immediately attach to any open log file so local viewing & 50 GiB search never wait
         // on Supabase CLI/network discovery.
         syncActiveEditor(null);
@@ -1257,12 +1262,15 @@ export function onLoad({ mardo, settings }) {
         })();
       },
       editorLoaded({ window }) {
+        state.skipNextRender = false;
         syncActiveEditor(window);
       },
       editorChanged({ window }) {
+        state.skipNextRender = false;
         syncActiveEditor(window);
       },
       editorClosed({ editor, window }) {
+        state.skipNextRender = false;
         if (editor === state.activeEditor) {
           killStreams();
           state.activeEditor = null;
@@ -1271,6 +1279,7 @@ export function onLoad({ mardo, settings }) {
         }
       },
       windowClosed({ window }) {
+        state.skipNextRender = false;
         state.sidebarOpenByWin.delete(window);
         state.viewModeByWin.delete(window);
         if (window === state.activeWindow) {
@@ -1281,6 +1290,7 @@ export function onLoad({ mardo, settings }) {
         }
       },
       focusRequested({ editor, window }) {
+        state.skipNextRender = false;
         const winId = window || (editor ? (mardo.editorInfo({ editor }) || {}).window : null);
         if (!winId) return;
         const mode = state.viewModeByWin.get(winId) || defaultMode();
@@ -1289,10 +1299,12 @@ export function onLoad({ mardo, settings }) {
         }
       },
       async settings() {
+        state.skipNextRender = false;
         await resolvePaths();
         await refreshSupabaseAll();
       },
       async command({ command, window }) {
+        state.skipNextRender = false;
         const info = currentTargetEditor(window);
         const winId = window || (info && info.window);
         if (!winId) return;
@@ -1341,14 +1353,17 @@ export function onLoad({ mardo, settings }) {
         }
       },
       click({ data }) {
+        state.skipNextRender = false;
         if (!data || !data.window) return;
         if (data.action === "open-sidebar") {
           state.sidebarOpenByWin.set(data.window, true);
         } else if (data.action === "open-structured") {
           state.viewModeByWin.set(data.window, "Structured");
+          syncActiveEditor(data.window);
         }
       },
       async message({ window, data }) {
+        state.skipNextRender = false;
         if (!data || typeof data !== "object") return;
         const winId = window || state.activeWindow;
 
@@ -1561,35 +1576,63 @@ export function onLoad({ mardo, settings }) {
           state.recentIncidents = await sbClient.fetchRecentIncidents();
           state.recentTelemetry = await sbClient.fetchRecentTelemetry();
         } else if (data.type === "openIncidentMarkdown" && data.report) {
-          const md = data.report.markdown_body || `# ${data.report.title}\n\n${data.report.summary || ""}`;
-          await openMarkdownDocument(md, `supabase-report-${String(data.report.id || "view").slice(0, 8)}.md`);
+          const full = state.recentIncidents.find((r) => r && r.id === data.report.id) || data.report;
+          const md = full.markdown_body || `# ${full.title}\n\n${full.summary || ""}`;
+          await openMarkdownDocument(md, `supabase-report-${String(full.id || "view").slice(0, 8)}.md`);
         }
       },
       execOutput({ id, stream, text }) {
         if (id === state.pullStreamId) {
+          state.skipNextRender = false;
           handlePullChunk(stream, text);
           return;
         }
-        if (stream !== "stdout") return;
+        if (stream !== "stdout") {
+          state.skipNextRender = true;
+          return;
+        }
         if (id === state.sliceStreamId) {
           state.sliceStdout += text;
+          let handled = false;
           let nl;
           while ((nl = state.sliceStdout.indexOf("\n")) >= 0) {
             const line = state.sliceStdout.slice(0, nl);
             state.sliceStdout = state.sliceStdout.slice(nl + 1);
             handleSliceLine(line);
+            handled = true;
           }
+          state.skipNextRender = !handled;
         } else if (id === state.searchStreamId) {
           state.searchStdout += text;
+          let sawImportant = false;
+          let sawProgress = false;
           let nl;
           while ((nl = state.searchStdout.indexOf("\n")) >= 0) {
             const line = state.searchStdout.slice(0, nl);
             state.searchStdout = state.searchStdout.slice(nl + 1);
-            handleSuperSearchLine(line);
+            const kind = handleSuperSearchLine(line);
+            if (kind === "progress") sawProgress = true;
+            else if (kind !== "ignore") sawImportant = true;
           }
+          if (sawImportant) {
+            state.skipNextRender = false;
+          } else if (sawProgress) {
+            const now = Date.now();
+            if (now - state.lastProgressRenderAt >= 250) {
+              state.lastProgressRenderAt = now;
+              state.skipNextRender = false;
+            } else {
+              state.skipNextRender = true;
+            }
+          } else {
+            state.skipNextRender = true;
+          }
+        } else {
+          state.skipNextRender = true;
         }
       },
       async execExit({ id, code }) {
+        state.skipNextRender = false;
         if (id === state.pullStreamId) {
           await finalizePullStream(code);
           return;
@@ -1614,15 +1657,45 @@ export function onLoad({ mardo, settings }) {
       },
     },
     onRender() {
+      if (state.skipNextRender) {
+        state.skipNextRender = false;
+        return false;
+      }
       const items = [];
       const app = mardo.appInfo();
 
+      // Single O(E) scan instead of O(W * E) sync IPC roundtrips
+      const editorByWin = new Map();
+      for (const edId of app.editors) {
+        const info = mardo.editorInfo({ editor: edId });
+        if (!info || !info.window) continue;
+        const prev = editorByWin.get(info.window);
+        if (!prev || info.focused || (info.id === state.activeEditor && !prev.focused)) {
+          editorByWin.set(info.window, info);
+        }
+      }
+
+      const leanIncidents = state.recentIncidents.map((r) => ({
+        id: r.id,
+        created_at: r.created_at,
+        title: r.title,
+        severity: r.severity,
+        summary: r.summary,
+        source_file: r.source_file,
+        source_bytes: r.source_bytes,
+        evidence_count: r.evidence_count,
+        checklist_score: r.checklist_score,
+        storage_md_path: r.storage_md_path,
+        author_label: r.author_label,
+      }));
+
       for (const winId of app.windows) {
-        const info = editorForWindow(winId);
+        const info = editorByWin.get(winId) || null;
         const isLog = Boolean(info && info.path && isLogPath(info.path));
+        const isActiveLog = isLog && (!state.filePath || info.path === state.filePath);
         const viewMode = state.viewModeByWin.get(winId) || defaultMode();
 
-        if (isLog && viewMode !== "Raw") {
+        if (isActiveLog && viewMode !== "Raw") {
           const viewerData = {
             fileName: state.fileName,
             fileBytes: state.fileBytes,
@@ -1666,7 +1739,7 @@ export function onLoad({ mardo, settings }) {
             at: { window: winId },
             layout: { axis: "row", children },
           });
-        } else if (isLog && viewMode === "Raw") {
+        } else if (isLog) {
           items.push({
             id: "sls-raw-pill-" + winId,
             kind: "text",
@@ -1678,8 +1751,8 @@ export function onLoad({ mardo, settings }) {
         }
 
         const sidebarOpen = state.sidebarOpenByWin.has(winId)
-          ? Boolean(state.sidebarOpenByWin.get(winId))
-          : (isLog && shouldAutoOpenSidebar());
+          ? (isActiveLog ? Boolean(state.sidebarOpenByWin.get(winId)) : Boolean(state.sidebarOpenByWin.get(winId)) && !isLog)
+          : (isActiveLog && shouldAutoOpenSidebar());
         if (sidebarOpen) {
           items.push({
             id: "sls-sidebar-" + winId,
@@ -1690,7 +1763,7 @@ export function onLoad({ mardo, settings }) {
               supabase: state.supabase,
               checklist: state.checklist,
               pinned: state.pinned,
-              recentIncidents: state.recentIncidents,
+              recentIncidents: leanIncidents,
               recentTelemetry: state.recentTelemetry,
               localArchives: state.localArchives,
               busy: state.busy,

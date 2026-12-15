@@ -3,7 +3,7 @@
   "minMardo": "1.2.8",
   "id": "mardo.supadreambase-plugin",
   "name": "SupaDreambase",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Structured 120 Hz multi-GiB NDJSON/log viewer with sub-100ms sparse-index search, automatic Supabase CLI/API log pulling, Dreambase Launch Checklist diagnostics, and live Markdown incident report publishing.",
   "main": "main.js",
   "scope": "app",

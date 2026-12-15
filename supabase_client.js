@@ -459,7 +459,10 @@ export function createSupabaseClient({ mardo, settings }) {
           byte_offset: Number(e.offset || 0),
           message: String(e.message || "").slice(0, 500),
           note: String(e.note || ""),
-          raw_payload: e.parsed || null,
+          raw_payload: e.parsed || (() => {
+            if (!e.raw) return null;
+            try { return JSON.parse(e.raw); } catch (_) { return null; }
+          })(),
         }));
         await fetch(`${conn.supabaseUrl}/rest/v1/incident_evidence`, {
           method: "POST",

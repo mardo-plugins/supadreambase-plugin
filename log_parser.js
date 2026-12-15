@@ -215,7 +215,6 @@ function parseJsonEvent(rawObj, raw, byteOffset, byteLength) {
     durationMs: Number.isFinite(durationMs) ? durationMs : null,
     message: headline || raw.slice(0, 180),
     correlations,
-    parsed: obj,
     raw,
   };
 }

@@ -28,7 +28,7 @@
 
 ```sh
 # Install directly from the GitHub Release (requires Mardo 1.2.8+)
-mardo plugin install https://github.com/mardo-plugins/supadreambase-plugin/releases/download/v0.9.1/mardo.supadreambase-plugin-0.9.1.zip
+mardo plugin install https://github.com/mardo-plugins/supadreambase-plugin/releases/download/v0.9.2/mardo.supadreambase-plugin-0.9.2.zip
 
 # Or install a local clone / downloaded .zip
 mardo plugin install .
