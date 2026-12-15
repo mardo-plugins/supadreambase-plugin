@@ -34,8 +34,7 @@ const serviceSel = document.getElementById("sb-service-select");
 const sinceSel = document.getElementById("sb-since-select");
 const pullBtn = document.getElementById("sb-pull-btn");
 const burstBtn = document.getElementById("sb-burst-btn");
-const open50gBtn = document.getElementById("sb-open-50g");
-const openCtrlBtn = document.getElementById("sb-open-ctrl");
+const archivesList = document.getElementById("sb-archives-list");
 const telemetryList = document.getElementById("sb-telemetry-list");
 
 // Dreambase Checklist tab elements
@@ -131,14 +130,11 @@ burstBtn.addEventListener("click", (ev) => {
   send({ type: "triggerBurst", scenario: "checkout-deadlock" });
 });
 
-open50gBtn.addEventListener("click", (ev) => {
+archivesList.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-archive-path]");
+  if (!btn) return;
   ev.preventDefault();
-  send({ type: "openLocalLog", target: "50g" });
-});
-
-openCtrlBtn.addEventListener("click", (ev) => {
-  ev.preventDefault();
-  send({ type: "openLocalLog", target: "control" });
+  send({ type: "openLocalLog", path: btn.dataset.archivePath, name: btn.dataset.archiveName || "" });
 });
 
 auditBtn.addEventListener("click", (ev) => {
@@ -353,6 +349,26 @@ function render() {
   pullBtn.disabled = Boolean(d.busy);
   burstBtn.disabled = Boolean(d.busy) || !sb.connected;
   publishBtn.disabled = Boolean(d.busy) || !sb.connected;
+
+  // Local Log Drain Archives (only buttons for archives actually found on disk)
+  const archives = Array.isArray(d.localArchives) ? d.localArchives : [];
+  const aFrag = document.createDocumentFragment();
+  if (archives.length === 0) {
+    const hint = document.createElement("div");
+    hint.className = "sb-meta";
+    hint.textContent = "Open any .ndjson, .jsonl, or .log file in Mardo (File → Open…) to launch the 120 Hz Structured Log Viewer, or set a log directory in Settings → Plugins.";
+    aFrag.appendChild(hint);
+  } else {
+    for (const arch of archives) {
+      const btn = document.createElement("button");
+      btn.className = "sb-btn";
+      btn.dataset.archivePath = arch.path;
+      btn.dataset.archiveName = arch.name;
+      btn.textContent = arch.label || `Open ${arch.name}`;
+      aFrag.appendChild(btn);
+    }
+  }
+  archivesList.replaceChildren(aFrag);
 
   // Live Telemetry list
   const tele = Array.isArray(d.recentTelemetry) ? d.recentTelemetry : [];

@@ -1,4 +1,4 @@
-// Supabase Log Studio (`mardo.supabase-logs`)
+// SupaDreambase — 120 Hz structured multi-GiB log viewer, sub-100ms sparse-index search, Supabase CLI/API connector, and Dreambase 17-Point Launch Checklist.
 // Combines:
 //  1. 120 Hz Structured Log Viewer (`kind: "layout"`) over multi-GiB NDJSON/.log files
 //  2. Reuse of Mardo's existing `mardo-super-search` C11 sparse index (zero duplicate search engine!)
@@ -201,8 +201,7 @@ const SIDEBAR_HTML = `<link rel="stylesheet" href="plugin:sidebar.css">
 
       <div class="sb-card">
         <div class="sb-card-title"><span>Local Log Drain Archives</span></div>
-        <button class="sb-btn" id="sb-open-50g">Open 50 GiB Archive (supabase-logs-50g.ndjson)</button>
-        <button class="sb-btn" id="sb-open-ctrl">Open 128 MiB Control Log</button>
+        <div id="sb-archives-list" style="display:flex;flex-direction:column;gap:5px"></div>
       </div>
 
       <div class="sb-card">
@@ -261,14 +260,17 @@ const SIDEBAR_HTML = `<link rel="stylesheet" href="plugin:sidebar.css">
 </div>
 <script type="module" src="plugin:sidebar.js"></script>`;
 
+const SLICE_READER_PROGRAM = "plugin:bin/slice-reader";
+const SUPER_SEARCH_PROGRAM = "plugin:bin/mardo-super-search";
+const MAX_REVEAL_BYTES_LENGTH = 4096;
+
 export function onLoad({ mardo, settings }) {
   const sbClient = createSupabaseClient({ mardo, settings });
 
   const state = {
-    pluginDir: "",
-    nodePath: "/opt/homebrew/bin/node",
-    supabasePath: "/opt/homebrew/bin/supabase",
-    superSearchBin: "",
+    homeDir: "",
+    supabasePath: "",
+    localArchives: [],
     sidebarOpenByWin: new Map(), // winId -> boolean
     viewModeByWin: new Map(),    // winId -> "Structured" | "Split" | "Raw"
     activeWindow: null,
@@ -359,6 +361,29 @@ export function onLoad({ mardo, settings }) {
     return settings.defaultViewMode || "Structured";
   }
 
+  function shouldAutoOpenSidebar() {
+    return settings.autoOpenSidebar !== false;
+  }
+
+  function defaultOutputDir() {
+    const configured = String(settings.defaultLogDir || "").trim();
+    if (configured) return configured;
+    if (state.filePath) return dirName(state.filePath);
+    if (state.homeDir) return `${state.homeDir}/Downloads`;
+    return "/tmp";
+  }
+
+  async function writeTextFile(outPath, content) {
+    return await mardo.exec({
+      mode: "run",
+      program: "/bin/sh",
+      args: ["-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "_", outPath],
+      cwd: "/",
+      timeoutMs: 10000,
+      stdin: content,
+    });
+  }
+
   function sidebarPlace() {
     return settings.sidebarSide === "Left" ? "left" : "right";
   }
@@ -415,7 +440,7 @@ export function onLoad({ mardo, settings }) {
   }
 
   async function startStreamingLogPull({ service = "all", since = "1h", limit = 250, winId }) {
-    if (!state.supabase.cliAvailable) {
+    if (!state.supabase.cliAvailable || !state.supabasePath) {
       startActivity({ title: "Supabase CLI Missing", command: "supabase --version" });
       finishActivity({ ok: false, statsLeft: "Install supabase CLI", line: "supabase binary not found on PATH." });
       return;
@@ -445,7 +470,7 @@ export function onLoad({ mardo, settings }) {
     const serviceCounts = {};
     for (const s of services) serviceCounts[s] = 0;
 
-    const targetDir = String(settings.defaultLogDir || "").trim() || "/Users/spawrks/dev/active/supabase";
+    const targetDir = defaultOutputDir();
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const outPath = `${targetDir.replace(/\/$/, "")}/supabase-${ref}-${service}-${stamp}.ndjson`;
 
@@ -483,7 +508,7 @@ export function onLoad({ mardo, settings }) {
       id: pullId,
       program: state.supabasePath,
       args,
-      cwd: targetDir,
+      cwd: "/",
     });
     if (!stream) {
       state.busy = false;
@@ -617,14 +642,7 @@ export function onLoad({ mardo, settings }) {
     state.activity.pct = 94;
     state.activity.statsLeft = "Writing local .ndjson…";
     const payload = ctx.records.join("\n") + "\n";
-    const wr = await mardo.exec({
-      mode: "run",
-      program: state.nodePath,
-      args: ["-e", "const fs=require('fs'); fs.writeFileSync(process.argv[1], fs.readFileSync(0,'utf8'));", ctx.outPath],
-      cwd: ctx.targetDir,
-      timeoutMs: 10000,
-      stdin: payload,
-    });
+    const wr = await writeTextFile(ctx.outPath, payload);
     if (!wr || wr.code !== 0) {
       finishActivity({ ok: false, title: "Write Failed", line: `Could not write ${ctx.outPath}` });
       return;
@@ -642,51 +660,97 @@ export function onLoad({ mardo, settings }) {
     });
   }
 
+  function editorForWindow(winId) {
+    if (!winId) return null;
+    const app = mardo.appInfo();
+    let fallback = null;
+    let preferred = null;
+    for (const edId of app.editors) {
+      const info = mardo.editorInfo({ editor: edId });
+      if (!info || info.window !== winId) continue;
+      if (info.focused) return info;
+      if (info.id === state.activeEditor) preferred = info;
+      if (!fallback) fallback = info;
+    }
+    return preferred || fallback;
+  }
+
   function currentTargetEditor(preferredWindow) {
+    if (preferredWindow) {
+      return editorForWindow(preferredWindow);
+    }
     const app = mardo.appInfo();
     let best = null;
     for (const edId of app.editors) {
       const info = mardo.editorInfo({ editor: edId });
       if (!info) continue;
-      if (preferredWindow && info.window === preferredWindow && info.focused) return info;
-      if (info.focused) best = info;
-      else if (!best && (!preferredWindow || info.window === preferredWindow)) best = info;
+      if (info.focused) return info;
+      if (!best) best = info;
     }
     return best;
   }
 
   async function resolvePaths() {
-    if (typeof mardo.pluginInfo === "function") {
-      try {
-        const pi = mardo.pluginInfo();
-        if (pi && pi.dir) state.pluginDir = pi.dir;
-      } catch (_) {}
+    const app = mardo.appInfo();
+    const dirs = [];
+    const configuredDir = String(settings.defaultLogDir || "").trim();
+    if (configuredDir) dirs.push(configuredDir);
+    if (state.filePath) dirs.push(dirName(state.filePath));
+    for (const p of app.projects || []) {
+      if (p) dirs.push(p);
     }
+    const uniqueDirs = Array.from(new Set(dirs));
+
     const probe = await mardo.exec({
       mode: "run",
       program: "/bin/sh",
       args: [
         "-c",
-        `echo "NODE=$(command -v node || echo /opt/homebrew/bin/node)";
-         echo "SUPA=$(PATH=/opt/homebrew/bin:/usr/local/bin:$PATH command -v supabase || echo /opt/homebrew/bin/supabase)";
-         for p in "${state.pluginDir}" "$HOME/Library/Application Support/Mardo/Plugins/mardo.supadreambase-plugin.mardoplugin" "/Users/spawrks/dev/active/mardo-plugins/supadreambase-plugin"; do
-           if [ -n "$p" ] && [ -f "$p/slice_reader.mjs" ]; then echo "PDIR=$p"; break; fi
-         done;
-         for b in "$HOME/Library/Application Support/Mardo/Plugins/mardo.large-super-search.mardoplugin/bin/mardo-super-search" "/Users/spawrks/dev/active/mardo-plugins/large-super-search/bin/mardo-super-search"; do
-           if [ -x "$b" ]; then echo "SSBIN=$b"; break; fi
-         done`,
+        `echo "HOME=\${HOME:-}";
+         echo "SUPA=$(PATH=/opt/homebrew/bin:/usr/local/bin:$PATH command -v supabase || true)";
+         for d in "$@"; do
+           [ -d "$d" ] || continue
+           for f in "$d"/*.ndjson "$d"/*.jsonl; do
+             [ -f "$f" ] || continue
+             sz=$(stat -f %z "$f" 2>/dev/null || printf 0)
+             printf 'ARCH=%s\t%s\n' "$sz" "$f"
+           done
+         done | head -n 6`,
+        "_",
+        ...uniqueDirs,
       ],
       cwd: "/",
       timeoutMs: 4000,
     });
+    const archives = [];
+    const seenArch = new Set();
     if (probe && probe.code === 0 && probe.stdout) {
       for (const line of probe.stdout.split(/\r?\n/)) {
-        if (line.startsWith("NODE=")) state.nodePath = line.slice(5).trim() || state.nodePath;
-        else if (line.startsWith("SUPA=")) state.supabasePath = line.slice(5).trim() || state.supabasePath;
-        else if (line.startsWith("PDIR=")) state.pluginDir = line.slice(5).trim();
-        else if (line.startsWith("SSBIN=")) state.superSearchBin = line.slice(6).trim();
+        if (line.startsWith("HOME=")) {
+          state.homeDir = line.slice(5).trim();
+        } else if (line.startsWith("SUPA=")) {
+          state.supabasePath = line.slice(5).trim();
+        } else if (line.startsWith("ARCH=")) {
+          const rest = line.slice(5);
+          const tab = rest.indexOf("\t");
+          if (tab > 0) {
+            const bytes = Number(rest.slice(0, tab)) || 0;
+            const path = rest.slice(tab + 1).trim();
+            if (path && !seenArch.has(path)) {
+              seenArch.add(path);
+              const name = baseName(path);
+              archives.push({
+                path,
+                name,
+                bytes,
+                label: `${name} (${formatBytes(bytes)})`,
+              });
+            }
+          }
+        }
       }
     }
+    state.localArchives = archives;
   }
 
   function killStreams() {
@@ -727,13 +791,11 @@ export function onLoad({ mardo, settings }) {
       return;
     }
 
-    if (!state.pluginDir) await resolvePaths();
-
     state.activeEditor = info.id;
     state.activeWindow = info.window;
     state.filePath = info.path;
     state.fileName = baseName(info.path);
-    state.fileBytes = Number(info.byteCount || 0);
+    state.fileBytes = 0;
     state.mode = "window";
     state.windowEvents = [];
     state.searchEvents = [];
@@ -746,61 +808,75 @@ export function onLoad({ mardo, settings }) {
     state.metricsSummary = "";
     state.indexPhase = "idle";
 
-    // 1. Start lightweight byte-slice reader (paints 80 structured lines + 64-bucket timeline in <60ms!)
+    // Launch bundled byte-slice reader (80 structured lines + 64-bucket timeline in <60ms)
+    // and signed/notarized `mardo-super-search` C11 binary in parallel so neither blocks the other.
     const sliceId = "sls-slice-" + (++state.streamSeq);
+    const ssId = "sls-ss-" + (++state.streamSeq);
     state.sliceStreamId = sliceId;
     state.sliceStdout = "";
-    const sliceStream = await mardo.exec({
-      mode: "stream",
-      id: sliceId,
-      program: state.nodePath,
-      args: [`${state.pluginDir}/slice_reader.mjs`, info.path],
-      cwd: dirName(info.path),
-    });
+    state.searchStreamId = ssId;
+    state.searchStdout = "";
+    state.indexPhase = "indexing";
+    const ssArgs = [
+      "serve",
+      "--file", info.path,
+      "--index-dir", "auto",
+      "--algo", "min-bloom",
+    ];
+    if (forceReindex) ssArgs.push("--force");
+
+    const cwd = dirName(info.path);
+    const [sliceRes, ssRes] = await Promise.all([
+      mardo.exec({
+        mode: "stream",
+        id: sliceId,
+        program: SLICE_READER_PROGRAM,
+        args: [info.path],
+        cwd,
+      }).catch((err) => ({ __err: err })),
+      mardo.exec({
+        mode: "stream",
+        id: ssId,
+        program: SUPER_SEARCH_PROGRAM,
+        args: ssArgs,
+        cwd,
+      }).catch(() => false),
+    ]);
+
+    const sliceStream = sliceRes && !sliceRes.__err ? sliceRes : false;
+    if (sliceRes && sliceRes.__err && state.sliceStreamId === sliceId) {
+      state.statusBanner = `Structured reader failed: ${(sliceRes.__err && sliceRes.__err.message) || sliceRes.__err}`;
+    }
     if (sliceStream && state.sliceStreamId === sliceId) {
       state.sliceStream = sliceStream;
     } else if (sliceStream) {
       try { sliceStream.kill(); } catch (_) {}
+    } else if (state.sliceStreamId === sliceId && (!sliceRes || !sliceRes.__err)) {
+      state.statusBanner = "Unable to launch bundled slice-reader helper";
     }
 
-    // 2. Reuse Mardo's existing `mardo-super-search` C11 binary for 50 GiB sub-100ms indexed search!
-    if (state.superSearchBin) {
-      const ssId = "sls-ss-" + (++state.streamSeq);
-      state.searchStreamId = ssId;
-      state.searchStdout = "";
-      state.indexPhase = "indexing";
-      const args = [
-        "serve",
-        "--file", info.path,
-        "--index-dir", "auto",
-        "--algo", "min-bloom",
-      ];
-      if (forceReindex) args.push("--force");
-      const ssStream = await mardo.exec({
-        mode: "stream",
-        id: ssId,
-        program: state.superSearchBin,
-        args,
-        cwd: dirName(info.path),
-      });
-      if (ssStream && state.searchStreamId === ssId) {
-        state.searchStream = ssStream;
-      } else if (ssStream) {
-        try { ssStream.kill(); } catch (_) {}
-      }
-    } else {
+    const ssStream = ssRes || false;
+    if (ssStream && state.searchStreamId === ssId) {
+      state.searchStream = ssStream;
+    } else if (ssStream) {
+      try { ssStream.kill(); } catch (_) {}
+    } else if (state.searchStreamId === ssId) {
       state.indexPhase = "unavailable";
     }
   }
 
   async function writeSlice(obj) {
     if (!state.sliceStream) return;
-    await state.sliceStream.write({ text: JSON.stringify(obj) + "\n" });
+    try {
+      await state.sliceStream.write({ text: JSON.stringify(obj) + "\n" });
+    } catch (_) {}
   }
 
   async function writeSearch(obj) {
     if (!state.searchStream) return;
-    await state.searchStream.write({ text: JSON.stringify(obj) + "\n" });
+    try {
+      await state.searchStream.write({ text: JSON.stringify(obj) + "\n" });
+    } catch (_) {}
   }
 
   async function requestWindowAt(offset, linesBefore = 12, linesAfter = 78) {
@@ -882,7 +958,11 @@ export function onLoad({ mardo, settings }) {
     let msg;
     try { msg = JSON.parse(trimmed); } catch (_) { return; }
 
-    if (msg.type === "opened") {
+    if (msg.type === "error") {
+      state.searching = false;
+      state.statusBanner = msg.message || "Log reader error";
+      showToast(msg.message || "Log reader error", true);
+    } else if (msg.type === "opened") {
       state.fileBytes = Number(msg.fileBytes || state.fileBytes);
     } else if (msg.type === "window") {
       state.fileBytes = Number(msg.fileBytes || state.fileBytes);
@@ -942,6 +1022,7 @@ export function onLoad({ mardo, settings }) {
       state.indexPhase = "ready";
       state.indexPctDone = 100;
       state.indexCached = Boolean(msg.cached);
+      if (Number(msg.fileBytes || 0) > 0) state.fileBytes = Number(msg.fileBytes);
       state.indexBytes = Number(msg.indexBytes || 0);
       state.indexSizePct = Number(msg.indexPct || 0);
       state.minQueryLen = Number(msg.minQueryLen || 10);
@@ -988,25 +1069,29 @@ export function onLoad({ mardo, settings }) {
         stream: entry.parsed?.stream || "",
         status: entry.parsed?.status || "",
       });
+    } else if (msg.type === "error") {
+      state.indexPhase = "unavailable";
+      state.searching = false;
+      state.statusBanner = msg.message || "Index engine unavailable (falling back to slice mode)";
     }
   }
 
   function syncActiveEditor(preferredWindow) {
     const info = currentTargetEditor(preferredWindow);
     if (!info) return;
-    state.activeEditor = info.id;
-    state.activeWindow = info.window;
-
-    if (info.window && !state.sidebarOpenByWin.has(info.window)) {
-      state.sidebarOpenByWin.set(info.window, true);
-    }
 
     if (info.path && isLogPath(info.path)) {
+      state.activeEditor = info.id;
+      state.activeWindow = info.window;
+      if (info.window && !state.sidebarOpenByWin.has(info.window)) {
+        state.sidebarOpenByWin.set(info.window, shouldAutoOpenSidebar());
+      }
       if (info.window && !state.viewModeByWin.has(info.window)) {
         state.viewModeByWin.set(info.window, defaultMode());
       }
       if (info.path !== state.filePath) {
         void startLogWorkersFor(info, false);
+        void resolvePaths();
       }
     }
   }
@@ -1042,18 +1127,11 @@ export function onLoad({ mardo, settings }) {
 
   async function openMarkdownDocument(markdown, suggestedName) {
     // Try writing into active folder / default log dir if available so user gets a real .md file
-    const outDir = String(settings.defaultLogDir || "").trim() || (state.filePath ? dirName(state.filePath) : "/Users/spawrks/dev/active/supabase");
+    const outDir = defaultOutputDir();
     const safeName = suggestedName || `incident-report-${new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19)}.md`;
     const fullPath = `${outDir.replace(/\/$/, "")}/${safeName}`;
 
-    const wr = await mardo.exec({
-      mode: "run",
-      program: state.nodePath,
-      args: ["-e", "const fs=require('fs'); fs.writeFileSync(process.argv[1], fs.readFileSync(0,'utf8'));", fullPath],
-      cwd: outDir,
-      timeoutMs: 8000,
-      stdin: markdown,
-    });
+    const wr = await writeTextFile(fullPath, markdown);
     if (wr && wr.code === 0) {
       const opened = await openAnyFileInMardo(fullPath, "new");
       if (opened) return { ok: true, path: fullPath };
@@ -1063,7 +1141,9 @@ export function onLoad({ mardo, settings }) {
     const edId = await mardo.openUntitled({ window: "new" });
     if (edId) {
       const ed = mardo.editor({ editor: edId });
-      if (ed) ed.edit({ range: [0, 0], text: markdown });
+      if (ed) {
+        try { ed.edit({ range: [0, 0], text: markdown }); } catch (_) {}
+      }
       return { ok: true, path: "Untitled.md" };
     }
     return { ok: false };
@@ -1148,6 +1228,8 @@ export function onLoad({ mardo, settings }) {
 
   async function refreshSupabaseAll() {
     const hints = [];
+    const configuredDir = String(settings.defaultLogDir || "").trim();
+    if (configuredDir) hints.push(configuredDir);
     if (state.filePath) hints.push(dirName(state.filePath));
     const app = mardo.appInfo();
     for (const p of app.projects || []) hints.push(p);
@@ -1165,10 +1247,14 @@ export function onLoad({ mardo, settings }) {
 
   return {
     on: {
-      async ready() {
-        await resolvePaths();
+      ready() {
+        // Immediately attach to any open log file so local viewing & 50 GiB search never wait
+        // on Supabase CLI/network discovery.
         syncActiveEditor(null);
-        await refreshSupabaseAll();
+        void (async () => {
+          await resolvePaths();
+          await refreshSupabaseAll();
+        })();
       },
       editorLoaded({ window }) {
         syncActiveEditor(window);
@@ -1194,7 +1280,16 @@ export function onLoad({ mardo, settings }) {
           state.filePath = null;
         }
       },
+      focusRequested({ editor, window }) {
+        const winId = window || (editor ? (mardo.editorInfo({ editor }) || {}).window : null);
+        if (!winId) return;
+        const mode = state.viewModeByWin.get(winId) || defaultMode();
+        if (mode === "Structured") {
+          state.viewModeByWin.set(winId, "Split");
+        }
+      },
       async settings() {
+        await resolvePaths();
         await refreshSupabaseAll();
       },
       async command({ command, window }) {
@@ -1212,8 +1307,11 @@ export function onLoad({ mardo, settings }) {
           const cur = state.viewModeByWin.get(winId) || defaultMode();
           state.viewModeByWin.set(winId, cur === "Split" ? "Structured" : "Split");
         } else if (command === "toggle-sidebar") {
-          const next = !(state.sidebarOpenByWin.get(winId) !== false);
-          state.sidebarOpenByWin.set(winId, next);
+          const isLogWin = Boolean(info && info.path && isLogPath(info.path));
+          const cur = state.sidebarOpenByWin.has(winId)
+            ? Boolean(state.sidebarOpenByWin.get(winId))
+            : (isLogWin && shouldAutoOpenSidebar());
+          state.sidebarOpenByWin.set(winId, !cur);
         } else if (command === "export-report") {
           await handleExportMarkdown({});
         } else if (command === "pull-logs") {
@@ -1294,13 +1392,25 @@ export function onLoad({ mardo, settings }) {
           await requestWindowAt(Number(data.offset || 0), 15, 70);
         } else if (data.type === "jumpRaw") {
           const off = Math.max(0, Math.floor(Number(data.offset || 0)));
-          const len = Math.max(0, Math.floor(Number(data.length || 0)));
+          const len = Math.min(MAX_REVEAL_BYTES_LENGTH, Math.max(0, Math.floor(Number(data.length || 0))));
           if (winId) state.viewModeByWin.set(winId, "Split");
-          if (state.activeEditor) {
-            const ed = mardo.editor({ editor: state.activeEditor });
+          const targetInfo = winId ? editorForWindow(winId) : null;
+          const edId = (targetInfo && targetInfo.id) || state.activeEditor;
+          if (edId) {
+            const ed = mardo.editor({ editor: edId });
             if (ed && typeof ed.revealBytes === "function") {
-              ed.revealBytes({ offset: off, length: len, focus: false });
-              showToast(`Jumped Mardo native canvas to @${formatBytes(off)} (O(1) revealBytes)`, false);
+              try {
+                await ed.focus();
+                const revealed = await ed.revealBytes({ offset: off, length: len });
+                showToast(
+                  revealed
+                    ? `Jumped Mardo native canvas to @${formatBytes(off)}`
+                    : `Opened Split view alongside native Mardo canvas (@${formatBytes(off)})`,
+                  false
+                );
+              } catch (err) {
+                showToast(`Opened Split view (${(err && err.message) || "reveal unavailable"})`, false);
+              }
             } else {
               showToast(`Opened Split view alongside native Mardo canvas (@${formatBytes(off)})`, false);
             }
@@ -1397,20 +1507,23 @@ export function onLoad({ mardo, settings }) {
             finishActivity({ ok: false, title: "Incident Burst Failed", line: res.error || "Burst failed" });
           }
         } else if (data.type === "openLocalLog") {
-          const base = "/Users/spawrks/dev/active/supabase";
-          const fname = data.target === "50g" ? "supabase-logs-50g.ndjson" : "supabase-logs-50g.control.ndjson";
+          const arch = state.localArchives.find((a) => a.path === data.path);
+          if (!arch) {
+            showToast("Log archive not found on disk. Open any .ndjson/.log file via File → Open…", true);
+            return;
+          }
           startActivity({
-            title: `Opening ${fname}`,
-            command: `open -a Mardo ${base}/${fname}`,
+            title: `Opening ${arch.name}`,
+            command: `open -a Mardo ${arch.path}`,
             pct: 50,
             statsLeft: "Launching Mardo mmap viewer…",
           });
-          const ok = await openAnyFileInMardo(`${base}/${fname}`, winId);
+          const ok = await openAnyFileInMardo(arch.path, winId);
           finishActivity({
             ok,
-            title: ok ? `Opened ${fname}` : `Failed to Open ${fname}`,
+            title: ok ? `Opened ${arch.name}` : `Failed to Open ${arch.name}`,
             statsLeft: ok ? "Mounted in Structured Log Studio" : "Check file path",
-            line: ok ? `${base}/${fname} ✓` : `Could not open ${base}/${fname}`,
+            line: ok ? `${arch.path} ✓` : `Could not open ${arch.path}`,
           });
         } else if (data.type === "runChecklistAudit") {
           state.busy = true;
@@ -1481,8 +1594,23 @@ export function onLoad({ mardo, settings }) {
           await finalizePullStream(code);
           return;
         }
-        if (id === state.sliceStreamId) state.sliceStream = null;
-        if (id === state.searchStreamId) state.searchStream = null;
+        if (id === state.sliceStreamId) {
+          state.sliceStream = null;
+          state.sliceStreamId = null;
+          if (code !== 0 && code !== null && state.windowEvents.length === 0) {
+            state.searching = false;
+            if (!state.statusBanner || state.statusBanner.startsWith("Opening")) {
+              state.statusBanner = `Structured log reader exited (${code})`;
+            }
+          }
+        }
+        if (id === state.searchStreamId) {
+          state.searchStream = null;
+          state.searchStreamId = null;
+          if (code !== 0 && code !== null) {
+            state.indexPhase = "unavailable";
+          }
+        }
       },
     },
     onRender() {
@@ -1490,7 +1618,7 @@ export function onLoad({ mardo, settings }) {
       const app = mardo.appInfo();
 
       for (const winId of app.windows) {
-        const info = currentTargetEditor(winId);
+        const info = editorForWindow(winId);
         const isLog = Boolean(info && info.path && isLogPath(info.path));
         const viewMode = state.viewModeByWin.get(winId) || defaultMode();
 
@@ -1549,7 +1677,9 @@ export function onLoad({ mardo, settings }) {
           });
         }
 
-        const sidebarOpen = state.sidebarOpenByWin.get(winId) !== false;
+        const sidebarOpen = state.sidebarOpenByWin.has(winId)
+          ? Boolean(state.sidebarOpenByWin.get(winId))
+          : (isLog && shouldAutoOpenSidebar());
         if (sidebarOpen) {
           items.push({
             id: "sls-sidebar-" + winId,
@@ -1562,6 +1692,7 @@ export function onLoad({ mardo, settings }) {
               pinned: state.pinned,
               recentIncidents: state.recentIncidents,
               recentTelemetry: state.recentTelemetry,
+              localArchives: state.localArchives,
               busy: state.busy,
               toast: state.toast,
               activity: state.activity,

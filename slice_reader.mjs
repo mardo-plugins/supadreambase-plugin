@@ -5,6 +5,8 @@
 import fs from "node:fs";
 import readline from "node:readline";
 
+process.stdout.on("error", () => process.exit(0));
+
 const filePath = process.argv[2];
 if (!filePath) {
   process.stdout.write(JSON.stringify({ type: "error", message: "missing file path" }) + "\n");

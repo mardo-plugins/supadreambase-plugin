@@ -65,16 +65,17 @@ export function createSupabaseClient({ mardo, settings }) {
       if (!d) continue;
       candidates.push(d);
       candidates.push(`${d}/demo-project`);
+      const slash = d.lastIndexOf("/");
+      if (slash > 0) candidates.push(d.slice(0, slash));
     }
-    candidates.push("/Users/spawrks/dev/active/supabase/demo-project");
 
     const seen = new Set();
     for (const dir of candidates) {
       if (!dir || seen.has(dir)) continue;
       seen.add(dir);
       const res = await runShell(
-        `for f in ".env.local" ".env"; do if [ -f "$f" ]; then cat "$f"; echo "___SPLIT___"; fi; done; if [ -f "supabase/.temp/project-ref" ]; then echo "REF=$(cat supabase/.temp/project-ref)"; fi`,
-        dir,
+        `if [ -d ${shellQuote(dir)} ]; then cd ${shellQuote(dir)} && for f in ".env.local" ".env"; do if [ -f "$f" ]; then cat "$f"; echo "___SPLIT___"; fi; done; if [ -f "supabase/.temp/project-ref" ]; then echo "REF=$(cat supabase/.temp/project-ref)"; fi; fi`,
+        "/",
         3000
       );
       if (!res || res.code !== 0 || !res.stdout) continue;
@@ -250,7 +251,7 @@ export function createSupabaseClient({ mardo, settings }) {
     if (!conn.cliLoggedIn) return { ok: false, error: "Run `supabase login` in your terminal first, then click Reconnect." };
     if (!conn.projectRef) return { ok: false, error: "Select a Supabase project first." };
 
-    const targetDir = outDir || String(settings.defaultLogDir || "").trim() || "/Users/spawrks/dev/active/supabase";
+    const targetDir = outDir || String(settings.defaultLogDir || "").trim() || "/tmp";
     const services = service === "all"
       ? ["functions", "postgres", "edge", "auth", "storage", "realtime"]
       : [service];
@@ -262,7 +263,7 @@ export function createSupabaseClient({ mardo, settings }) {
     for (const svc of services) {
       const levelArg = level ? `--level ${shellQuote(level)}` : "";
       const cmd = `PATH="/opt/homebrew/bin:/usr/local/bin:$PATH" supabase logs --remote=${shellQuote(conn.projectRef)} --service ${shellQuote(svc)} --since ${shellQuote(since)} --limit ${Math.min(1000, Math.max(10, Number(limit) || 250))} ${levelArg} --output-format stream-json`;
-      const res = await runShell(cmd, targetDir, 20000);
+      const res = await runShell(cmd, "/", 20000);
       if (res && res.code === 0 && res.stdout) {
         for (const raw of res.stdout.split(/\r?\n/)) {
           const t = raw.trim();
@@ -294,12 +295,12 @@ export function createSupabaseClient({ mardo, settings }) {
       return { ok: false, error: `No remote ${service} logs returned in the last ${since}. Try Trigger Live Incident first!` };
     }
 
-    // Write file safely via Node to avoid any shell escaping issues
+    // Write file safely via POSIX shell without depending on Node path
     const writeRes = await mardo.exec({
       mode: "run",
-      program: "/opt/homebrew/bin/node",
-      args: ["-e", "const fs=require('fs'); fs.writeFileSync(process.argv[1], fs.readFileSync(0,'utf8'));", outPath],
-      cwd: targetDir,
+      program: "/bin/sh",
+      args: ["-c", 'mkdir -p "$(dirname "$1")" && cat > "$1"', "_", outPath],
+      cwd: "/",
       timeoutMs: 10000,
       stdin: allLines.join("\n") + "\n",
     });

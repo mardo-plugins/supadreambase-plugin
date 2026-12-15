@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+
+SELF_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+if [ -n "${HOME:-}" ] && [ -d "$HOME/.nvm/versions/node" ]; then
+  NVM_BIN="$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | tail -n 1 || true)"
+  if [ -n "$NVM_BIN" ]; then
+    PATH="$NVM_BIN:$PATH"
+  fi
+fi
+if [ -n "${HOME:-}" ] && [ -d "$HOME/.volta/bin" ]; then
+  PATH="$HOME/.volta/bin:$PATH"
+fi
+
+NODE="$(command -v node || true)"
+if [ -z "$NODE" ]; then
+  printf '{"type":"error","message":"Node.js was not found on PATH. Install Node.js (e.g. brew install node) to enable Structured Log View."}\n'
+  exit 127
+fi
+
+exec "$NODE" "$SELF_DIR/../slice_reader.mjs" "$@"
